@@ -20,6 +20,7 @@ import (
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/scheduler"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/store"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/usage"
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/web"
 )
 
 func main() {
@@ -108,6 +109,7 @@ func run(logger *slog.Logger) error {
 		CookieSecure:  cfg.CookieSecure,
 		Log:           logger,
 	}))
+	mux.Handle("/", web.Handler())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"ok":true}`))

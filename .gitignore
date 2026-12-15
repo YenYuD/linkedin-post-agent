@@ -1,1 +1,7 @@
 .superpowers/
+.env
+.env.*
+
+backend/internal/web/dist/*
+!backend/internal/web/dist/.gitkeep
+node_modules/
