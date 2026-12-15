@@ -107,3 +107,28 @@ func TestClientIP(t *testing.T) {
 	r.Header.Set("X-Forwarded-For", "1.2.3.4, 10.0.0.2")
 	require.Equal(t, "1.2.3.4", ClientIP(r))
 }
+
+func TestOwnerSessionsShareStablePrincipal(t *testing.T) {
+	s, clk := newSessions(t)
+	ctx := context.Background()
+	o1, err := s.Create(ctx, Owner)
+	require.NoError(t, err)
+	o2, err := s.Create(ctx, Owner)
+	require.NoError(t, err)
+	require.NotEqual(t, o1.ID, o2.ID)
+	require.Equal(t, OwnerPrincipal, o1.Principal)
+	require.Equal(t, OwnerPrincipal, o2.Principal)
+	g, err := s.Create(ctx, Guest)
+	require.NoError(t, err)
+	require.Equal(t, g.ID, g.Principal)
+
+	require.NoError(t, s.Delete(ctx, o1.ID))
+	clk.Advance(365 * 24 * time.Hour)
+	_, err = s.DeleteExpired(ctx)
+	require.NoError(t, err)
+	p, err := s.Principal(ctx, OwnerPrincipal)
+	require.NoError(t, err)
+	require.Equal(t, Owner, p)
+	_, err = s.Principal(ctx, g.ID)
+	require.ErrorIs(t, err, ErrNoSession)
+}

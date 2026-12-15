@@ -33,9 +33,15 @@ var lifetimes = map[Role]time.Duration{
 	Guest: 24 * time.Hour,
 }
 
+// OwnerPrincipal is the fixed row all owner data belongs to.
+const OwnerPrincipal = "owner"
+
 type Session struct {
-	ID        string
-	Role      Role
+	ID   string
+	Role Role
+	// Principal is whose data this session reads and writes: the session itself for
+	// guests, OwnerPrincipal for the owner.
+	Principal string
 	ExpiresAt time.Time
 }
 
@@ -54,16 +60,24 @@ func (s *Sessions) now() time.Time { return s.clk.Now().UTC().Truncate(time.Micr
 func (s *Sessions) Create(ctx context.Context, role Role) (Session, error) {
 	now := s.now()
 	sess := Session{ID: id.New(), Role: role, ExpiresAt: now.Add(lifetimes[role])}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, role, created_at, expires_at) VALUES ($1, $2, $3, $4)`,
-		sess.ID, string(role), now, sess.ExpiresAt)
+	var principal *string
+	sess.Principal = sess.ID
+	if role == Owner {
+		p := OwnerPrincipal
+		principal, sess.Principal = &p, p
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, role, created_at, expires_at, principal) VALUES ($1, $2, $3, $4, $5)`,
+		sess.ID, string(role), now, sess.ExpiresAt, principal)
 	return sess, err
 }
 
 func (s *Sessions) Get(ctx context.Context, id string) (Session, error) {
 	var sess Session
 	var role string
-	err := s.db.QueryRowContext(ctx, `SELECT id, role, expires_at FROM sessions WHERE id = $1 AND expires_at > $2`, id, s.now()).
-		Scan(&sess.ID, &role, &sess.ExpiresAt)
+	// The owner principal row is never a login session itself.
+	err := s.db.QueryRowContext(ctx, `SELECT id, role, expires_at, COALESCE(principal, id) FROM sessions
+		WHERE id = $1 AND expires_at > $2 AND id <> $3`, id, s.now(), OwnerPrincipal).
+		Scan(&sess.ID, &role, &sess.ExpiresAt, &sess.Principal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNoSession
 	}
@@ -79,12 +93,22 @@ func (s *Sessions) Delete(ctx context.Context, id string) error {
 
 // DeleteExpired removes expired sessions; their posts and conversations cascade.
 func (s *Sessions) DeleteExpired(ctx context.Context) (int, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= $1`, s.now())
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= $1 AND id <> $2`, s.now(), OwnerPrincipal)
 	if err != nil {
 		return 0, err
 	}
 	n, err := res.RowsAffected()
 	return int(n), err
+}
+
+// Principal returns the role of a data owner, regardless of login expiry.
+func (s *Sessions) Principal(ctx context.Context, principal string) (Role, error) {
+	var role string
+	err := s.db.QueryRowContext(ctx, `SELECT role FROM sessions WHERE id = $1`, principal).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNoSession
+	}
+	return Role(role), err
 }
 
 func (s *Sessions) sign(id string) string {

@@ -355,3 +355,32 @@ func TestPostEndpoints(t *testing.T) {
 	c.ok("DELETE", "/api/posts/"+id, nil)
 	require.Empty(t, c.ok("GET", "/api/posts", nil)["posts"])
 }
+
+func TestOwnerDataSurvivesLogoutAndNewLogin(t *testing.T) {
+	ts := newServer(t)
+	login := func() *client {
+		c := ts.client(t)
+		c.ok("POST", "/api/auth/login", map[string]string{"password": "pw"})
+		return c
+	}
+	a := login()
+	conv := a.ok("POST", "/api/conversations", nil)["id"].(string)
+	ts.llm.replies = []func() *agent.Reply{
+		func() *agent.Reply { return toolCall("c1", "create_draft", `{"content":"擁有者的貼文","language":"zh"}`) },
+		func() *agent.Reply { return text("好") },
+	}
+	a.ok("POST", "/api/conversations/"+conv+"/messages", map[string]string{"text": "寫"})
+	id := ts.firstID()
+	a.ok("POST", "/api/posts/"+id+"/schedule", map[string]string{"publish_at": "2026-12-17T09:00:00+08:00"})
+	a.ok("POST", "/api/auth/logout", nil)
+
+	b := login()
+	posts := b.ok("GET", "/api/posts", nil)["posts"].([]any)
+	require.Len(t, posts, 1)
+	require.Equal(t, "scheduled", posts[0].(map[string]any)["status"])
+	require.Equal(t, conv, b.ok("GET", "/api/conversations/latest", nil)["id"])
+
+	g := ts.client(t)
+	g.guest()
+	require.Empty(t, g.ok("GET", "/api/posts", nil)["posts"])
+}

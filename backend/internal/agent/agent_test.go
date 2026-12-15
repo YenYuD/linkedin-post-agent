@@ -92,7 +92,7 @@ func newEnv(t *testing.T, guestLimit int, steps ...step) env {
 	ctx := context.Background()
 	c, err := convs.Create(ctx, "s1")
 	require.NoError(t, err)
-	return env{a: a, llm: llm, repo: repo, convs: convs, guest: auth.Session{ID: "s1", Role: auth.Guest}, conv: c.ID, ctx: ctx}
+	return env{a: a, llm: llm, repo: repo, convs: convs, guest: auth.Session{ID: "s1", Role: auth.Guest, Principal: "s1"}, conv: c.ID, ctx: ctx}
 }
 
 func (e env) onlyPost(t *testing.T) post.Post {
@@ -228,7 +228,7 @@ func TestDecideTwiceReturnsAlreadyDecided(t *testing.T) {
 	require.Equal(t, 2, e.llm.calls())
 	require.Equal(t, post.Scheduled, e.onlyPost(t).Status)
 
-	_, err = e.a.Decide(e.ctx, auth.Session{ID: "s2", Role: auth.Guest}, id, true, "")
+	_, err = e.a.Decide(e.ctx, auth.Session{ID: "s2", Role: auth.Guest, Principal: "s2"}, id, true, "")
 	require.ErrorIs(t, err, ErrNotFound)
 }
 
@@ -323,8 +323,8 @@ func TestGuestLimitStopsBeforeLLM(t *testing.T) {
 
 func TestSendToOtherSessionConversation(t *testing.T) {
 	e := newEnv(t, 20)
-	_, err := e.a.Send(e.ctx, auth.Session{ID: "s2", Role: auth.Guest}, e.conv, "hi")
+	_, err := e.a.Send(e.ctx, auth.Session{ID: "s2", Role: auth.Guest, Principal: "s2"}, e.conv, "hi")
 	require.ErrorIs(t, err, ErrNotFound)
-	_, err = e.a.View(e.ctx, auth.Session{ID: "s2", Role: auth.Guest}, e.conv)
+	_, err = e.a.View(e.ctx, auth.Session{ID: "s2", Role: auth.Guest, Principal: "s2"}, e.conv)
 	require.ErrorIs(t, err, ErrNotFound)
 }

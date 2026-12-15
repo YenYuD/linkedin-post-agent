@@ -72,8 +72,8 @@ func run(logger *slog.Logger) error {
 		if email == nil {
 			return scheduler.InAppNotifier{}
 		}
-		sess, err := sessions.Get(ctx, p.SessionID)
-		if err != nil || sess.Role != auth.Owner {
+		role, err := sessions.Principal(ctx, p.SessionID)
+		if err != nil || role != auth.Owner {
 			return scheduler.InAppNotifier{}
 		}
 		return email

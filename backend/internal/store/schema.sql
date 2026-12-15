@@ -4,6 +4,12 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at timestamptz NOT NULL,
   expires_at timestamptz NOT NULL
 );
+-- Data (posts, conversations) belongs to a principal row. A guest session is its own
+-- principal; every owner login points at the single 'owner' row, so logging out or
+-- in on another device keeps the owner's posts and scheduled reminders.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS principal TEXT REFERENCES sessions(id) ON DELETE CASCADE;
+INSERT INTO sessions (id, role, created_at, expires_at)
+VALUES ('owner', 'owner', now(), '9999-12-31T00:00:00Z') ON CONFLICT (id) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS posts (
   id TEXT PRIMARY KEY,

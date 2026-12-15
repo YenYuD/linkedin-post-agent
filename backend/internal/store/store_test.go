@@ -40,7 +40,7 @@ func TestOpenTestIsolated(t *testing.T) {
 	b := store.OpenTest(t)
 	mustExec(t, a, `INSERT INTO sessions(id, role, created_at, expires_at) VALUES ('s1','guest',now(),now())`)
 	var n int
-	require.NoError(t, b.QueryRow(`SELECT count(*) FROM sessions`).Scan(&n))
+	require.NoError(t, b.QueryRow(`SELECT count(*) FROM sessions WHERE id <> 'owner'`).Scan(&n))
 	require.Equal(t, 0, n)
 }
 

@@ -9,7 +9,7 @@ import (
 const maxMessageRunes = 4000
 
 func (s *server) createConversation(w http.ResponseWriter, r *http.Request) {
-	c, err := s.Convs.Create(r.Context(), session(r).ID)
+	c, err := s.Convs.Create(r.Context(), session(r).Principal)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -18,7 +18,7 @@ func (s *server) createConversation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) latestConversation(w http.ResponseWriter, r *http.Request) {
-	c, err := s.Convs.Latest(r.Context(), session(r).ID)
+	c, err := s.Convs.Latest(r.Context(), session(r).Principal)
 	if err != nil {
 		s.fail(w, r, err)
 		return

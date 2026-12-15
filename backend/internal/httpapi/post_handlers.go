@@ -38,7 +38,7 @@ func (s *server) listPosts(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, badInput("status 不正確"))
 		return
 	}
-	posts, err := s.Posts.List(r.Context(), session(r).ID, status)
+	posts, err := s.Posts.List(r.Context(), session(r).Principal, status)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -63,7 +63,7 @@ func (s *server) patchPost(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, badInput("沒有要修改的欄位"))
 		return
 	}
-	sid, id := session(r).ID, r.PathValue("id")
+	sid, id := session(r).Principal, r.PathValue("id")
 	var at time.Time
 	if in.PublishAt != nil {
 		var err error
@@ -99,19 +99,19 @@ func (s *server) schedulePost(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	p, err := s.Posts.Schedule(r.Context(), session(r).ID, r.PathValue("id"), at)
+	p, err := s.Posts.Schedule(r.Context(), session(r).Principal, r.PathValue("id"), at)
 	s.writePost(w, r, p, err)
 }
 
 func (s *server) postAction(f func(ctx context.Context, sessionID, id string) (post.Post, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		p, err := f(r.Context(), session(r).ID, r.PathValue("id"))
+		p, err := f(r.Context(), session(r).Principal, r.PathValue("id"))
 		s.writePost(w, r, p, err)
 	}
 }
 
 func (s *server) deletePost(w http.ResponseWriter, r *http.Request) {
-	if err := s.Posts.Delete(r.Context(), session(r).ID, r.PathValue("id")); err != nil {
+	if err := s.Posts.Delete(r.Context(), session(r).Principal, r.PathValue("id")); err != nil {
 		s.fail(w, r, err)
 		return
 	}

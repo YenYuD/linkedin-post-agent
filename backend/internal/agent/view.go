@@ -47,7 +47,7 @@ type viewMsg struct {
 }
 
 func (a *Agent) View(ctx context.Context, s auth.Session, convID string) (View, error) {
-	c, err := a.convs.Get(ctx, s.ID, convID)
+	c, err := a.convs.Get(ctx, s.Principal, convID)
 	if err != nil {
 		return View{}, err
 	}
@@ -112,7 +112,7 @@ func (a *Agent) toolItem(ctx context.Context, s auth.Session, tc oaToolCall, res
 		if o, ok := acts[tc.ID]; ok {
 			av.ID, av.Status, av.RejectReason = o.ID, o.Status, o.RejectReason
 		}
-		if p, err := a.posts.Get(ctx, s.ID, in.PostID); err == nil {
+		if p, err := a.posts.Get(ctx, s.Principal, in.PostID); err == nil {
 			av.PostContent = p.Content
 		}
 		if t, err := time.Parse(time.RFC3339, in.PublishAt); err == nil {

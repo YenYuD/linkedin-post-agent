@@ -54,7 +54,7 @@ func detach(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func (a *Agent) Send(ctx context.Context, s auth.Session, convID, text string) (View, error) {
-	if _, err := a.convs.Get(ctx, s.ID, convID); err != nil {
+	if _, err := a.convs.Get(ctx, s.Principal, convID); err != nil {
 		return View{}, err
 	}
 	if err := a.use.Consume(ctx, s); err != nil {
@@ -62,7 +62,7 @@ func (a *Agent) Send(ctx context.Context, s auth.Session, convID, text string) (
 	}
 	ctx, cancel := detach(ctx)
 	defer cancel()
-	c, err := a.convs.Begin(ctx, s.ID, convID, StatusIdle)
+	c, err := a.convs.Begin(ctx, s.Principal, convID, StatusIdle)
 	if err != nil {
 		return View{}, err
 	}
@@ -72,7 +72,7 @@ func (a *Agent) Send(ctx context.Context, s auth.Session, convID, text string) (
 }
 
 func (a *Agent) Decide(ctx context.Context, s auth.Session, actionID string, approve bool, reason string) (View, error) {
-	act, err := a.convs.GetAction(ctx, s.ID, actionID)
+	act, err := a.convs.GetAction(ctx, s.Principal, actionID)
 	if err != nil {
 		return View{}, err
 	}
@@ -105,7 +105,7 @@ func (a *Agent) Decide(ctx context.Context, s auth.Session, actionID string, app
 
 	ctx, cancel := detach(ctx)
 	defer cancel()
-	c, err := a.convs.Begin(ctx, s.ID, act.ConversationID, StatusAwaitingApproval)
+	c, err := a.convs.Begin(ctx, s.Principal, act.ConversationID, StatusAwaitingApproval)
 	if err != nil {
 		return View{}, err
 	}
@@ -129,7 +129,7 @@ func (a *Agent) Decide(ctx context.Context, s auth.Session, actionID string, app
 		if pr.Pending {
 			o := byToolUse[pr.ToolUseID]
 			if o.Status == ActionApproved {
-				pr.Content, pr.IsError = a.exec.Execute(ctx, s.ID, o.ToolName, o.Input)
+				pr.Content, pr.IsError = a.exec.Execute(ctx, s.Principal, o.ToolName, o.Input)
 			} else {
 				why := o.RejectReason
 				if why == "" {
@@ -198,7 +198,7 @@ func (a *Agent) run(ctx context.Context, s auth.Session, c Conversation, rollbac
 				pending = append(pending, pendingResult{ToolUseID: use.ID, Pending: true})
 				continue
 			}
-			out, isErr := a.exec.Execute(ctx, s.ID, use.Name, use.Input)
+			out, isErr := a.exec.Execute(ctx, s.Principal, use.Name, use.Input)
 			pending = append(pending, pendingResult{ToolUseID: use.ID, Content: out, IsError: isErr})
 		}
 		if len(approvals) > 0 {
