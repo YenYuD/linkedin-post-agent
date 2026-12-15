@@ -1,0 +1,337 @@
+# LinkedIn 發文 agent 技術規格
+
+日期：2026-12-15
+期限：2026-12-20（週日）前可展示
+
+## 1. 為什麼做
+
+同事可以內推一個後端職缺，條件是要有全端作品集，後端最好用 Go。這個專案就是那份作品集。
+
+題目參考 Meta 的 Muse：agent 不只回答問題，會實際動手做事，而且有影響的動作都要先經過使用者同意。這裡的「事」是 Emily 自己會用到的：把工作上學到的技術寫成 LinkedIn 貼文，排程發出去。
+
+成功的樣子：
+- 面試官打開公開網址，用訪客身分就能試：跟 agent 聊一個技術主題 → 它寫草稿 → 它提議排程，跳確認卡 → 按同意 → 時間到自動「發出」。
+- 面試官讀 GitHub 程式碼時，看到紮實的 Go 後端：agent 工具呼叫迴圈、可中斷等待使用者同意、持久化排程、重試、狀態機、測試。
+- README 有架構圖、設計決策說明和一支操作影片。
+
+## 2. 目標、非目標、反目標
+
+**目標**
+- 聊天介面。使用者用自然語言描述想發什麼，agent 透過工具呼叫來建立草稿、修改草稿、排程、取消排程。
+- 會改變發文狀態的工具（排程、取消排程）一定要使用者在確認卡上按同意才執行。
+- 使用者也可以不透過聊天，直接在貼文列表編輯內容、改時間、取消排程、重試失敗的貼文。
+- 排程持久化，伺服器重啟後照常運作。發文失敗自動重試，最終失敗看得到原因。
+- 部署成公開網址，訪客可以安全試用。
+
+**非目標（第一版不做）**
+- 多使用者註冊。只有「擁有者（Emily）」和「訪客」兩種身分。
+- agent 主動提議題目。
+- 其他社群平台。
+- 貼文數據分析。
+- 聊天回覆逐字串流（SSE）。第一版等整段回覆完成再顯示，畫面上顯示「思考中」。
+
+**反目標（做出來但這樣就算失敗）**
+- 沒經過使用者同意就排程或發文。
+- 訪客能發到 Emily 真正的 LinkedIn。
+- 訪客能無上限地燒 Claude 額度。
+- 伺服器重啟後排好的貼文消失，或同一篇被發兩次。
+- LinkedIn 權限沒拿到就整個 demo 不能跑。
+
+## 3. 限制
+
+- 後端 Go（本機 go 1.27.1），前端 Next.js。
+- LinkedIn 發文需要 `w_member_social` 權限。官方文件說在開發者後台加「Share on LinkedIn」產品即可，第三方說要審核可能數月，未查證。設計上不依賴它。
+- Instagram 已排除：每篇必須有圖、需要專業帳號綁粉專。
+
+## 4. 做法比較
+
+| 做法 | 取捨 | 結論 |
+|---|---|---|
+| A. 表單流程（填主題 → 產生 → 改 → 排程） | 最快，但看起來像 AI 寫作工具，不像 agent | 不採用 |
+| B. 聊天＋工具呼叫，每個有影響的動作跳確認卡 | 多一到兩天，但就是 Muse 的樣子，也是好講的後端題目 | **採用（Emily 選定）** |
+
+agent 迴圈的實作方式：
+
+| 做法 | 取捨 | 結論 |
+|---|---|---|
+| Claude Managed Agents（Anthropic 代管迴圈） | 少寫程式碼，但作品集要展示的正是後端怎麼跑迴圈、怎麼暫停等同意 | 不採用 |
+| SDK 的 Tool Runner | 迴圈由 SDK 跑，不適合「暫停好幾分鐘、跨 HTTP 請求等使用者按同意」 | 不採用 |
+| **自己寫手動迴圈，對話歷史存資料庫** | 可以在需要同意的工具前停下，存檔，等使用者按了再接著跑 | **採用** |
+
+發文端：發文器做成 interface，`LogPublisher`（假的，只寫 log）和 `LinkedInPublisher`（真的）。訪客永遠用 `LogPublisher`。
+
+## 5. 系統架構
+
+```mermaid
+flowchart LR
+  subgraph Vercel
+    FE[Next.js 前端]
+  end
+  subgraph Fly.io
+    API[Go HTTP API]
+    AG[Agent 迴圈]
+    W[排程 worker]
+    DB[(SQLite<br/>掛載 volume)]
+  end
+  CL[Claude API]
+  LI[LinkedIn API]
+
+  FE -- "/api/* 轉發（同網域 cookie）" --> API
+  API --> AG
+  AG --> CL
+  API --> DB
+  AG --> DB
+  W --> DB
+  W -- Publisher interface --> LI
+```
+
+- 前端部署在 Vercel，後端部署在 Fly.io，SQLite 檔案放在 Fly volume 上（重啟不會消失）。
+- Next.js 用 `rewrites` 把 `/api/*` 轉到 Go 後端。瀏覽器只看到一個網域，cookie 是第一方的，不用處理 CORS 和 `SameSite=None`。
+- Go 後端是單一程序，裡面同時跑 HTTP server 和排程 worker（goroutine）。只跑一台機器。
+
+### Repo 結構
+
+```
+linkedin-post-agent/
+  backend/        Go module
+    cmd/server/   main
+    internal/     依功能分 package（store、agent、scheduler、publisher、httpapi、auth）
+  frontend/       Next.js（App Router、TypeScript）
+  docs/
+  .github/workflows/ci.yml
+  README.md
+```
+
+套件細分由實作者決定。
+
+## 6. 身分與防濫用
+
+兩種身分，都用 session cookie（`HttpOnly`、`Secure`、`SameSite=Lax`），session 存在資料庫。
+
+| | 擁有者 | 訪客 |
+|---|---|---|
+| 怎麼進來 | 輸入密碼（環境變數 `OWNER_PASSWORD`） | 登入頁按「以訪客試用」 |
+| 發文器 | 依設定，可用真的 LinkedIn | 永遠 `LogPublisher` |
+| 資料 | 自己的 | 每個訪客 session 各自隔離，24 小時後刪除 |
+| Claude 呼叫上限 | 不限 | 每個 session 每天 20 次 agent 回合 |
+
+另外有全站每日上限（例如每天 300 次 agent 回合，環境變數設定），超過後訪客看到「今天的 demo 額度用完了」。建議 Emily 也在 Anthropic Console 設每月花費上限，當最後一道防線。
+
+登入失敗要限速（同一個 IP 每分鐘 5 次）。
+
+## 7. 資料模型（SQLite）
+
+時間一律存 UTC，前端顯示 Asia/Taipei。
+
+**sessions**：`id`、`role`（owner / guest）、`created_at`、`expires_at`
+
+**conversations**：`id`、`session_id`、`messages_json`（送給 Claude 的完整對話歷史）、`status`（idle / running / awaiting_approval）、`created_at`、`updated_at`
+
+**pending_actions**：`id`、`conversation_id`、`tool_use_id`、`tool_name`、`input_json`、`status`（pending / approved / rejected）、`created_at`、`decided_at`
+
+**posts**：`id`、`session_id`、`content`、`language`（zh / en）、`status`、`publish_at`、`attempts`、`next_attempt_at`、`claimed_at`、`last_error`、`external_id`、`published_at`、`created_at`、`updated_at`
+
+**usage_counters**：`scope`（session id 或 global）、`date`、`count`
+
+`messages_json` 要能完整還原成 SDK 的訊息型別再送回 Claude（包含 thinking 區塊）。實作第一步要先驗證這個存回去、讀出來的來回轉換沒有遺失欄位。
+
+## 8. 貼文狀態機
+
+```mermaid
+stateDiagram-v2
+  [*] --> draft: 建立草稿
+  draft --> scheduled: 排程（agent 需同意／使用者直接操作）
+  scheduled --> draft: 取消排程
+  scheduled --> scheduled: 改內容或時間
+  scheduled --> publishing: worker 搶到
+  publishing --> published: 發文成功
+  publishing --> scheduled: 可重試的失敗，次數未滿
+  publishing --> failed: 不可重試，或次數用完，或中斷
+  failed --> scheduled: 手動重試
+  draft --> [*]: 刪除
+  published --> [*]
+```
+
+規則：
+- 只有 `draft` 和 `scheduled` 可以改內容或時間。
+- 排程時間不能早於現在（容許 1 分鐘誤差）。
+- 狀態轉換集中在一個地方實作，不合法的轉換回錯誤。每條轉換都要有測試。
+- 取消排程直接回到 `draft`，不另外設「已取消」狀態。
+
+## 9. 排程 worker
+
+- 每 5 秒查一次。
+- 搶貼文用一個原子更新：把「`status = scheduled` 且 `publish_at <= now` 且（`next_attempt_at` 為空或 `<= now`）」的一筆改成 `publishing`、寫入 `claimed_at`，用 `RETURNING` 拿到那筆。單一程序加上這個條件式更新，就不會同一篇發兩次。
+- 呼叫 `Publisher.Publish`：
+  - 成功：`published`，寫 `external_id`、`published_at`。
+  - 可重試的錯誤（網路、5xx、429）：`attempts + 1`，用指數退避算 `next_attempt_at`（例如 30 秒、2 分、8 分），狀態回 `scheduled`。最多 3 次。
+  - 不可重試的錯誤（4xx、token 失效）或次數用完：`failed`，寫 `last_error`。
+- 啟動時復原：`publishing` 且 `claimed_at` 超過 2 分鐘的，改成 `failed`，錯誤訊息寫「發文過程中斷，請確認 LinkedIn 上是否已發出後再手動重試」。**不自動重發**，避免重複。
+- 時間來源用可注入的 clock，測試才能控制時間。
+
+```go
+type Publisher interface {
+    Publish(ctx context.Context, p Post) (externalID string, err error)
+}
+```
+
+錯誤要能分辨可不可重試（例如包一個 `RetryableError` 型別）。
+
+## 10. Agent 迴圈
+
+### 模型
+
+- `claude-opus-5-5`，thinking 用 adaptive，`effort` 設 `low`（寫貼文不需要深度推理，省錢省時間）。
+- 開啟 server-side fallbacks（`fallbacks: "default"`），遇到誤擋時自動換模型重試。
+- 每次回覆前先檢查 `stop_reason`，`refusal` 要顯示友善訊息。
+- API 金鑰用環境變數 `ANTHROPIC_API_KEY`。
+- Go SDK：`github.com/anthropics/anthropic-sdk-go/v2`。
+
+### 工具
+
+| 工具 | 做什麼 | 需要同意 |
+|---|---|---|
+| `create_draft` | 建立草稿（內容、語言），回傳草稿 id | 否 |
+| `update_draft` | 修改草稿或已排程貼文的內容 | 否 |
+| `list_posts` | 列出使用者的貼文（可篩狀態） | 否 |
+| `schedule_post` | 把草稿排到某個時間 | **是** |
+| `unschedule_post` | 取消排程，回到草稿 | **是** |
+
+所有工具都設 `strict: true`。工具只能動到目前 session 自己的貼文。
+
+### 一個回合怎麼跑
+
+```mermaid
+sequenceDiagram
+  participant U as 使用者
+  participant API as Go API
+  participant C as Claude
+  participant DB as SQLite
+
+  U->>API: 送出訊息
+  API->>DB: 讀對話歷史，狀態改 running
+  loop 直到不再呼叫工具，或遇到需要同意的工具
+    API->>C: messages + tools
+    C-->>API: 回覆（可能含 tool_use）
+    API->>API: 不需同意的工具直接執行
+  end
+  alt 有需要同意的工具
+    API->>DB: 存歷史＋pending_action，狀態 awaiting_approval
+    API-->>U: 回傳文字＋確認卡
+    U->>API: 同意 / 拒絕
+    API->>API: 同意就執行；拒絕就回傳 is_error 的 tool_result（附理由）
+    API->>C: 帶 tool_result 繼續迴圈
+  end
+  API->>DB: 存歷史，狀態 idle
+  API-->>U: 最後的回覆
+```
+
+細節：
+- 同一則 Claude 回覆裡如果有多個工具呼叫，不需同意的先執行，需要同意的全部做成確認卡；全部決定完後，所有 `tool_result` 放在同一則 user 訊息送回去。
+- `awaiting_approval` 時不接受新訊息，前端要先處理確認卡。
+- 單一回合最多 10 次 Claude 呼叫，超過就停並告知使用者，防止無限迴圈。
+- Claude 客戶端包在一個 interface 後面，測試時換成假的，測試不打真的 API。
+
+### System prompt 重點
+
+- 你是幫工程師寫 LinkedIn 技術貼文的助理。
+- 語氣：工程師分享技術心得，段落短，具體，有一個重點，結尾 3 到 5 個 hashtag。
+- 語言：使用者沒指定就用中文，可以寫英文。
+- 寫完先用 `create_draft` 存下來，給使用者看，使用者說可以才提議排程。
+- 時間以 Asia/Taipei 理解，傳給工具時用 ISO 8601 含時區。
+- 現在時間由後端在每回合以系統訊息提供。
+
+## 11. HTTP API
+
+全部回 JSON。錯誤格式 `{"error": {"code": "...", "message": "..."}}`。
+
+| 方法 | 路徑 | 說明 |
+|---|---|---|
+| POST | `/api/auth/login` | 擁有者密碼登入 |
+| POST | `/api/auth/guest` | 建立訪客 session |
+| POST | `/api/auth/logout` | 登出 |
+| GET | `/api/me` | 目前身分、今日剩餘額度 |
+| POST | `/api/conversations` | 開新對話 |
+| GET | `/api/conversations/{id}` | 對話的顯示用訊息＋待確認的動作 |
+| POST | `/api/conversations/{id}/messages` | 送訊息，跑一個回合 |
+| POST | `/api/actions/{id}/approve` | 同意，接著跑 |
+| POST | `/api/actions/{id}/reject` | 拒絕（可附理由），接著跑 |
+| GET | `/api/posts` | 貼文列表，可用 `?status=` 篩 |
+| PATCH | `/api/posts/{id}` | 改內容或時間 |
+| POST | `/api/posts/{id}/schedule` | 直接排程（使用者自己操作，不需確認卡） |
+| POST | `/api/posts/{id}/unschedule` | 取消排程 |
+| POST | `/api/posts/{id}/retry` | 失敗的重試 |
+| DELETE | `/api/posts/{id}` | 刪除草稿 |
+| GET | `/healthz` | 健康檢查 |
+
+「顯示用訊息」是從 `messages_json` 轉出來的簡化版（使用者文字、agent 文字、工具動作摘要），不把 thinking 區塊和原始工具 JSON 丟給前端。
+
+## 12. 前端（Next.js）
+
+- App Router＋TypeScript＋Tailwind。資料抓取用 TanStack Query。
+- **`/login`**：密碼輸入框，下方「以訪客試用」按鈕，說明訪客模式不會真的發到 LinkedIn。
+- **`/`（主畫面）**：桌面版左邊聊天、右邊貼文列表；手機版用分頁切換。
+  - 聊天區：訊息氣泡、「思考中」狀態、確認卡（貼文預覽、發文時間、同意／拒絕按鈕，拒絕可填理由）、草稿卡（點了右邊列表對應的貼文會亮起來）。
+  - 貼文列表：依狀態分組，每筆顯示狀態標籤、時間、內容前兩行。點開可以編輯、排程、取消、重試、刪除。
+  - 頂部顯示目前身分與訪客剩餘額度。
+- 貼文列表每 10 秒自動更新一次，才看得到 worker 把狀態改成已發出。
+
+畫面細節（顏色、字體、間距）由實作者決定，乾淨好讀就好。
+
+## 13. 測試與 CI
+
+Go（`go test ./...`）：
+- 狀態機：每條合法轉換、每條不合法轉換。
+- store：用暫存 SQLite 檔測查詢與條件式更新。
+- worker：假 clock＋假 publisher（可設定前 N 次失敗），測成功、重試退避、次數用完、啟動復原、不重複發。
+- agent 迴圈：假 Claude 客戶端，測「不需同意的工具直接執行」「需要同意時停下並存檔」「同意後接著跑」「拒絕時回傳 is_error」「回合上限」。
+- HTTP：關鍵 handler 的身分檢查與資料隔離（訪客看不到別人的貼文）。
+
+前端：`next build` 與型別檢查通過即可，不寫元件測試。
+
+GitHub Actions：push 和 PR 時跑 `go vet`、`go test`、前端 `lint` 和 `build`。
+
+## 14. 部署
+
+- 後端：Dockerfile 多階段建置，Fly.io 一台機器，掛 volume 存 SQLite。環境變數：`ANTHROPIC_API_KEY`、`OWNER_PASSWORD`、`SESSION_SECRET`、`DATABASE_PATH`、`PUBLISHER`（log / linkedin）、`GLOBAL_DAILY_LIMIT`。
+- 前端：Vercel，環境變數 `BACKEND_URL` 給 rewrites 用。
+- Emily 需要自己做的：建 Fly.io 和 Vercel 帳號（或用既有的）、填入密鑰、Anthropic Console 設花費上限。
+
+## 15. README（作品集門面）
+
+- 一句話介紹＋demo 網址＋操作影片。
+- 架構圖（第 5 節）、agent 回合流程（第 10 節）、狀態機（第 8 節）。
+- 設計決策：為什麼自己寫 agent 迴圈、怎麼做到「暫停等同意」、怎麼避免重複發文、為什麼用 SQLite、訪客怎麼防濫用。
+- 本機啟動步驟。
+
+## 16. 時程
+
+| 日期 | 內容 |
+|---|---|
+| 12/15（一） | repo、Go 骨架、SQLite schema、狀態機＋測試 |
+| 12/16（二） | 排程 worker、Publisher interface、LogPublisher＋測試 |
+| 12/17（三） | agent 迴圈、工具、確認流程＋測試 |
+| 12/18（四） | HTTP API、身分與額度；Next.js 登入頁與主畫面 |
+| 12/19（五） | 前端收尾、部署 Fly.io＋Vercel、CI |
+| 12/20（六） | README、錄影片、修 bug |
+
+## 17. 延伸（時間夠才做，依序）
+
+1. **配圖卡片：** Emily 在 Claude Design 設計一張卡片、匯出 HTML，放進 Go 的 `html/template`。發文時填入標題、重點或程式碼，用 headless Chrome（`chromedp`）截成 PNG 當配圖。
+2. **聊天回覆串流：** 用 SSE 逐字顯示。
+3. **真的接 LinkedIn：** 權限下來後實作 `LinkedInPublisher`，含 OAuth 授權與 token 更新。API 細節實作時再查官方文件。
+
+## 18. 我替 Emily 做的決定（可推翻）
+
+- 貼文語言：預設中文，可以寫英文。（Emily 還沒回答這題。）
+- 模型用 `claude-opus-5-5`、effort `low`。想更省可以換 `claude-sonnet-5-5`。
+- 部署平台：Fly.io（後端）＋Vercel（前端）。
+- 訪客額度數字：每 session 每天 20 回合、全站每天 300 回合。
+- repo 先建成 private，Emily 決定公開時再切換。
+
+## 19. 留給實作的人決定
+
+- 套件命名與目錄細分、SQLite driver 選擇（偏好純 Go、不需 cgo）。
+- worker 輪詢間隔與退避參數的確切數字。
+- system prompt 的完整文字。
+- 前端元件拆法與視覺細節。
