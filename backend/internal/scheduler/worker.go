@@ -96,11 +96,30 @@ func (w *Worker) process(ctx context.Context, p post.Post) error {
 	return w.repo.MarkFailed(ctx, p.ID, failures, err.Error())
 }
 
-func (w *Worker) Run(ctx context.Context, interval time.Duration) {
-	if n, err := w.repo.RecoverStale(context.WithoutCancel(ctx), staleAfter); err != nil {
-		w.log.Error("recover stale posts", "err", err)
-	} else if n > 0 {
+// Step recovers interrupted reminders and sends everything due. Recovery runs on every
+// step, not only at startup, so a claim orphaned by a quick restart is still caught.
+func (w *Worker) Step(ctx context.Context) error {
+	n, err := w.repo.RecoverStale(ctx, staleAfter)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
 		w.log.Warn("marked interrupted reminders as failed", "count", n)
+	}
+	_, err = w.Tick(ctx)
+	return err
+}
+
+func (w *Worker) Run(ctx context.Context, interval time.Duration) {
+	// Recover once even if shutdown already began, so nothing is left notifying.
+	if _, err := w.repo.RecoverStale(context.WithoutCancel(ctx), staleAfter); err != nil {
+		w.log.Error("recover stale posts", "err", err)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if err := w.Step(ctx); err != nil && ctx.Err() == nil {
+		w.log.Error("scheduler step", "err", err)
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -109,8 +128,8 @@ func (w *Worker) Run(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if _, err := w.Tick(ctx); err != nil && ctx.Err() == nil {
-				w.log.Error("scheduler tick", "err", err)
+			if err := w.Step(ctx); err != nil && ctx.Err() == nil {
+				w.log.Error("scheduler step", "err", err)
 			}
 		}
 	}

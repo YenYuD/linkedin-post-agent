@@ -192,3 +192,16 @@ func TestBackoff(t *testing.T) {
 	require.Equal(t, 2*time.Minute, Backoff(2))
 	require.Equal(t, 8*time.Minute, Backoff(3))
 }
+
+func TestStepRecoversStaleWhileRunning(t *testing.T) {
+	f := setup(t)
+	p := f.schedule(t, T0.Add(time.Hour))
+	_, err := f.db.Exec(`UPDATE posts SET status = 'notifying', claimed_at = $1 WHERE id = $2`, T0.Add(-time.Minute), p.ID)
+	require.NoError(t, err)
+	require.NoError(t, f.w.Step(f.ctx))
+	require.Equal(t, post.Notifying, f.get(t, p.ID).Status)
+	f.clk.Advance(2 * time.Minute)
+	require.NoError(t, f.w.Step(f.ctx))
+	require.Equal(t, post.Failed, f.get(t, p.ID).Status)
+	require.Equal(t, 0, f.n.calls)
+}

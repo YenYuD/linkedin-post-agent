@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-
 func TestSPAFallback(t *testing.T) {
 	h := HandlerFS(fstest.MapFS{
 		"index.html":  {Data: []byte("<html>app</html>")},

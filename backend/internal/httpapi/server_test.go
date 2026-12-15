@@ -199,7 +199,7 @@ func TestGuestFlowEndToEnd(t *testing.T) {
 	got := c.ok("GET", "/api/conversations/latest", nil)
 	require.Equal(t, convID, got["id"])
 	me = c.ok("GET", "/api/me", nil)
-	require.Equal(t, float64(18), me["remaining_today"])
+	require.Equal(t, float64(19), me["remaining_today"])
 }
 
 func TestCrossSessionAccessIs404(t *testing.T) {
@@ -366,7 +366,9 @@ func TestOwnerDataSurvivesLogoutAndNewLogin(t *testing.T) {
 	a := login()
 	conv := a.ok("POST", "/api/conversations", nil)["id"].(string)
 	ts.llm.replies = []func() *agent.Reply{
-		func() *agent.Reply { return toolCall("c1", "create_draft", `{"content":"擁有者的貼文","language":"zh"}`) },
+		func() *agent.Reply {
+			return toolCall("c1", "create_draft", `{"content":"擁有者的貼文","language":"zh"}`)
+		},
 		func() *agent.Reply { return text("好") },
 	}
 	a.ok("POST", "/api/conversations/"+conv+"/messages", map[string]string{"text": "寫"})

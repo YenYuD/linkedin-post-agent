@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -79,7 +80,12 @@ func run(logger *slog.Logger) error {
 		return email
 	}
 	worker := scheduler.NewWorker(posts, pick, clk, logger)
-	go worker.Run(ctx, 5*time.Second)
+	var bg sync.WaitGroup
+	bg.Add(1)
+	go func() {
+		defer bg.Done()
+		worker.Run(ctx, 5*time.Second)
+	}()
 	go func() {
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()
@@ -132,5 +138,8 @@ func run(logger *slog.Logger) error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	err = srv.Shutdown(shutdownCtx)
+	// Let an in-flight reminder record its outcome before the database closes.
+	bg.Wait()
+	return err
 }
