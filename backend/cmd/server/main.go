@@ -10,8 +10,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/agent"
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/auth"
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/clock"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/config"
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/httpapi"
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/notify"
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/post"
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/scheduler"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/store"
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/usage"
 )
 
 func main() {
@@ -37,13 +45,75 @@ func run(logger *slog.Logger) error {
 	}
 	defer db.Close()
 
+	clk := clock.Real{}
+	sessions := auth.NewSessions(db, clk, cfg.SessionSecret)
+	posts := post.NewRepo(db, clk)
+	convs := agent.NewConversations(db, clk)
+	use := usage.New(db, clk, cfg.GuestDailyLimit, cfg.GlobalDailyLimit)
+	llm := agent.NewOpenAI(cfg.OpenAIAPIKey, cfg.OpenAIModel)
+	ag := agent.New(llm, convs, agent.NewToolExecutor(posts), posts, use, clk)
+
+	if n, err := convs.ResetRunning(ctx); err != nil {
+		return err
+	} else if n > 0 {
+		logger.Warn("reset conversations left running", "count", n)
+	}
+
+	var email scheduler.Notifier
+	if cfg.ResendAPIKey != "" && cfg.OwnerEmail != "" {
+		email = &notify.Email{APIKey: cfg.ResendAPIKey, From: cfg.MailFrom, To: cfg.OwnerEmail, AppBaseURL: cfg.AppBaseURL}
+		logger.Info("owner reminders go by email")
+	} else {
+		logger.Warn("RESEND_API_KEY or OWNER_EMAIL not set: owner reminders are in-app only")
+	}
+	// Only the owner gets email; guests and unknown sessions get the in-app reminder.
+	pick := func(ctx context.Context, p post.Post) scheduler.Notifier {
+		if email == nil {
+			return scheduler.InAppNotifier{}
+		}
+		sess, err := sessions.Get(ctx, p.SessionID)
+		if err != nil || sess.Role != auth.Owner {
+			return scheduler.InAppNotifier{}
+		}
+		return email
+	}
+	worker := scheduler.NewWorker(posts, pick, clk, logger)
+	go worker.Run(ctx, 5*time.Second)
+	go func() {
+		t := time.NewTicker(time.Hour)
+		defer t.Stop()
+		for {
+			if n, err := sessions.DeleteExpired(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("delete expired sessions", "err", err)
+			} else if n > 0 {
+				logger.Info("deleted expired sessions", "count", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+
 	mux := http.NewServeMux()
+	mux.Handle("/api/", httpapi.New(httpapi.Deps{
+		Sessions:      sessions,
+		LoginLimiter:  auth.NewLimiter(5, time.Minute, clk),
+		Usage:         use,
+		Posts:         posts,
+		Agent:         ag,
+		Convs:         convs,
+		OwnerPassword: cfg.OwnerPassword,
+		CookieSecure:  cfg.CookieSecure,
+		Log:           logger,
+	}))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"ok":true}`))
 	})
 
-	srv := &http.Server{Addr: cfg.Addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: cfg.Addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 4 * time.Minute}
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("listening", "addr", cfg.Addr)
