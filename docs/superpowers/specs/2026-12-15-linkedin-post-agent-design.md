@@ -40,7 +40,8 @@
 
 ## 3. 限制
 
-- 後端 Go（本機 go 1.27.1），前端 Next.js。
+- 後端 Go（本機 go 1.27.1）、資料庫 PostgreSQL 17（Emily 熟）、前端 React＋Vite。
+- 主機用 Railway：程式要 24 小時開著，因為排程 worker 每 5 秒檢查一次；會睡著的免費主機（例如 Render 免費版）和短命函式平台（例如 Vercel）都不行。
 - 不申請 LinkedIn 開發者權限，不串 LinkedIn API。
 - Instagram 已排除：每篇必須有圖、需要專業帳號綁粉專。
 
@@ -65,32 +66,36 @@ agent 迴圈的實作方式：
 
 ```mermaid
 flowchart LR
-  subgraph Vercel
-    FE[Next.js 前端]
-  end
-  subgraph Fly.io
-    API[Go HTTP API]
-    AG[Agent 迴圈]
-    W[排程 worker]
-    DB[(SQLite<br/>掛載 volume)]
+  B[瀏覽器]
+  subgraph Railway
+    subgraph Go 執行檔
+      FE[React 靜態檔<br/>用 embed 包進來]
+      API[HTTP API]
+      AG[Agent 迴圈]
+      W[排程 worker]
+    end
+    DB[(PostgreSQL)]
   end
   CL[Claude API]
+  EM[Resend email]
   LI[LinkedIn 發文框<br/>使用者自己開啟]
 
-  FE -- "/api/* 轉發（同網域 cookie）" --> API
+  B -- 同一個網域 --> FE
+  B -- /api/* --> API
   API --> AG
   AG --> CL
   API --> DB
   AG --> DB
   W --> DB
-  W -- Notifier interface --> EM[Resend email]
+  W -- Notifier interface --> EM
   EM -. 信裡的連結 .-> LI
-  FE -. 「在 LinkedIn 開啟」 .-> LI
+  B -. 「在 LinkedIn 開啟」 .-> LI
 ```
 
-- 前端部署在 Vercel，後端部署在 Fly.io，SQLite 檔案放在 Fly volume 上（重啟不會消失）。
-- Next.js 用 `rewrites` 把 `/api/*` 轉到 Go 後端。瀏覽器只看到一個網域，cookie 是第一方的，不用處理 CORS 和 `SameSite=None`。
-- Go 後端是單一程序，裡面同時跑 HTTP server 和排程 worker（goroutine）。只跑一台機器。
+- 整個 app 是一個 Go 執行檔：React build 出來的靜態檔用 Go 的 `embed` 包進去，同一個程序提供網頁和 `/api/*`。瀏覽器只看到一個網域，cookie 是第一方的，不用處理 CORS。
+- 開發時 React 用 Vite dev server，靠 Vite 的 proxy 把 `/api` 轉給本機的 Go。
+- Go 程序裡同時跑 HTTP server 和排程 worker（goroutine）。部署在 Railway，資料庫用 Railway 的 PostgreSQL。
+- worker 搶貼文用 `FOR UPDATE SKIP LOCKED`，就算之後開多台也不會重複提醒。
 
 ### Repo 結構
 
@@ -99,7 +104,7 @@ linkedin-post-agent/
   backend/        Go module
     cmd/server/   main
     internal/     依功能分 package（store、agent、scheduler、publisher、httpapi、auth）
-  frontend/       Next.js（App Router、TypeScript）
+  frontend/       React＋Vite（TypeScript）
   docs/
   .github/workflows/ci.yml
   README.md
@@ -121,9 +126,9 @@ linkedin-post-agent/
 
 登入失敗要限速（同一個 IP 每分鐘 5 次）。
 
-## 7. 資料模型（SQLite）
+## 7. 資料模型（PostgreSQL）
 
-時間一律存 UTC，前端顯示 Asia/Taipei。
+時間欄位用 `timestamptz`，前端顯示 Asia/Taipei。
 
 **sessions**：`id`、`role`（owner / guest）、`created_at`、`expires_at`
 
@@ -165,10 +170,10 @@ stateDiagram-v2
 ## 9. 排程 worker
 
 - 每 5 秒查一次。
-- 搶貼文用一個原子更新：把「`status = scheduled` 且 `publish_at <= now` 且（`next_attempt_at` 為空或 `<= now`）」的一筆改成 `notifying`、寫入 `claimed_at`，用 `RETURNING` 拿到那筆。單一程序加上這個條件式更新，就不會同一篇提醒兩次。
+- 搶貼文用一個陳述式：子查詢用 `FOR UPDATE SKIP LOCKED` 挑一筆「`status = scheduled` 且 `publish_at <= now` 且（`next_attempt_at` 為空或 `<= now`）」的貼文，外層 `UPDATE` 改成 `notifying`、寫入 `claimed_at`，`RETURNING` 拿到那筆。被別的 worker 鎖住的會被跳過，所以多個 worker 同時跑也不會重複提醒。
 - 依貼文所屬 session 的身分選 Notifier，呼叫 `Notify`：
   - 成功：`notified`，寫 `notified_at`。
-  - 可重試的錯誤（網路、5xx、429）：`attempts + 1`，用指數退避算 `next_attempt_at`（例如 30 秒、2 分、8 分），狀態回 `scheduled`。最多 3 次。
+  - 可重試的錯誤（網路、5xx、429）：`attempts + 1`，用指數退避算 `next_attempt_at`（例如 30 秒、2 分、8 分），狀態回 `scheduled`。最多嘗試 4 次。
   - 不可重試的錯誤（4xx、token 失效）或次數用完：`failed`，寫 `last_error`。
 - 啟動時復原：`notifying` 且 `claimed_at` 超過 2 分鐘的，改成 `failed`，錯誤訊息寫「提醒過程中斷，請確認信箱後再手動重試」。**不自動重寄**，避免重複寄信。另外寄信時帶 Resend 的 idempotency key（用貼文 id＋排程時間），就算重試也不會寄兩封。
 - 時間來源用可注入的 clock，測試才能控制時間。
@@ -210,7 +215,7 @@ sequenceDiagram
   participant U as 使用者
   participant API as Go API
   participant C as Claude
-  participant DB as SQLite
+  participant DB as PostgreSQL
 
   U->>API: 送出訊息
   API->>DB: 讀對話歷史，狀態改 running
@@ -271,9 +276,9 @@ sequenceDiagram
 
 「顯示用訊息」是從 `messages_json` 轉出來的簡化版（使用者文字、agent 文字、工具動作摘要），不把 thinking 區塊和原始工具 JSON 丟給前端。
 
-## 12. 前端（Next.js）
+## 12. 前端（React＋Vite）
 
-- App Router＋TypeScript＋Tailwind。資料抓取用 TanStack Query。
+- TypeScript＋Tailwind＋React Router。資料抓取用 TanStack Query。
 - **`/login`**：密碼輸入框，下方「以訪客試用」按鈕，說明訪客的提醒是 app 內通知，不會寄信，也不會發到 LinkedIn。
 - **`/`（主畫面）**：桌面版左邊聊天、右邊貼文列表；手機版用分頁切換。
   - 預設題目：新對話時，聊天框上方顯示 4 個題目按鈕，點了直接送出。題目取自 Emily 實際做過的事，例如「React Native 升級新架構踩到的坑」「deeplink 解碼卡頓怎麼修」「用 Go 寫排程怎麼避免重複發文」「怎麼用 MSW 在 App 裡做 API mock」。題目清單放在前端設定檔，方便改。
@@ -290,37 +295,38 @@ sequenceDiagram
 
 Go（`go test ./...`）：
 - 狀態機：每條合法轉換、每條不合法轉換。
-- store：用暫存 SQLite 檔測查詢與條件式更新。
+- store：連本機的測試資料庫 `linkedin_post_agent_test`（CI 用 GitHub Actions 的 Postgres 服務），每個測試前清空資料表。
 - worker：假 clock＋假 publisher（可設定前 N 次失敗），測成功、重試退避、次數用完、啟動復原、不重複發。
 - agent 迴圈：假 Claude 客戶端，測「不需同意的工具直接執行」「需要同意時停下並存檔」「同意後接著跑」「拒絕時回傳 is_error」「回合上限」。
 - HTTP：關鍵 handler 的身分檢查與資料隔離（訪客看不到別人的貼文）。
 
-前端：`next build` 與型別檢查通過即可，不寫元件測試。
+前端：`npm run build`（含型別檢查）與 lint 通過即可，不寫元件測試。
 
 GitHub Actions：push 和 PR 時跑 `go vet`、`go test`、前端 `lint` 和 `build`。
 
 ## 14. 部署
 
-- 後端：Dockerfile 多階段建置，Fly.io 一台機器，掛 volume 存 SQLite。環境變數：`ANTHROPIC_API_KEY`、`OWNER_PASSWORD`、`SESSION_SECRET`、`DATABASE_PATH`、`GLOBAL_DAILY_LIMIT`、`RESEND_API_KEY`、`OWNER_EMAIL`、`MAIL_FROM`、`APP_BASE_URL`（信裡連回 app 用）。
-- 前端：Vercel，環境變數 `BACKEND_URL` 給 rewrites 用。
-- Emily 需要自己做的：建 Fly.io、Vercel、Resend 帳號（或用既有的）、填入密鑰、Anthropic Console 設花費上限。Resend 沒驗證網域時只能寄到註冊帳號的信箱，剛好只寄給擁有者，夠用。
+- Dockerfile 多階段建置：先 build React，再 build Go（把 React 產物 embed 進去），最後只留一個執行檔。
+- Railway：一個服務跑這個 Docker 映像檔，加一個 PostgreSQL。連 GitHub，push 到 main 自動部署。
+- 環境變數：`DATABASE_URL`（Railway 自動提供）、`ANTHROPIC_API_KEY`、`OWNER_PASSWORD`、`SESSION_SECRET`、`GLOBAL_DAILY_LIMIT`、`RESEND_API_KEY`、`OWNER_EMAIL`、`MAIL_FROM`、`APP_BASE_URL`（信裡連回 app 用）。
+- Emily 需要自己做的：建 Railway、Resend 帳號、填入密鑰、Anthropic Console 設花費上限。Resend 沒驗證網域時只能寄到註冊帳號的信箱，剛好只寄給擁有者，夠用。
 - Email 內容：主旨「該發 LinkedIn 了：<貼文第一行>」，內文是完整貼文、「在 LinkedIn 開啟」按鈕、回 app 的連結。純文字＋簡單 HTML 兩版。
 
 ## 15. README（作品集門面）
 
 - 一句話介紹＋demo 網址＋操作影片。
 - 架構圖（第 5 節）、agent 回合流程（第 10 節）、狀態機（第 8 節）。
-- 設計決策：為什麼自己寫 agent 迴圈、怎麼做到「暫停等同意」、怎麼避免重複發文、為什麼用 SQLite、訪客怎麼防濫用。
+- 設計決策：為什麼自己寫 agent 迴圈、怎麼做到「暫停等同意」、怎麼避免重複發文、為什麼前後端包成一個執行檔、為什麼用 `SKIP LOCKED`、訪客怎麼防濫用。
 - 本機啟動步驟。
 
 ## 16. 時程
 
 | 日期 | 內容 |
 |---|---|
-| 12/16（三） | Go 骨架、SQLite schema、狀態機、排程 worker、Notifier interface＋測試；實測 LinkedIn 預填網址 |
+| 12/16（三） | Go 骨架、PostgreSQL schema、狀態機、排程 worker、Notifier interface＋測試；實測 LinkedIn 預填網址 |
 | 12/17（四） | agent 迴圈、工具、確認流程＋測試 |
-| 12/18（五） | HTTP API、身分與額度、EmailNotifier；Next.js 登入頁與主畫面 |
-| 12/19（六） | 前端收尾、部署 Fly.io＋Vercel、CI |
+| 12/18（五） | HTTP API、身分與額度、EmailNotifier；React 登入頁與主畫面 |
+| 12/19（六） | 前端收尾、部署 Railway、CI |
 | 12/20（日） | README、錄影片、修 bug |
 
 ## 17. 延伸（時間夠才做，依序）
@@ -333,13 +339,13 @@ GitHub Actions：push 和 PR 時跑 `go vet`、`go test`、前端 `lint` 和 `bu
 - 貼文語言：預設中文，可以寫英文。（Emily 還沒回答這題。）
 - 預設題目的確切文字（Emily 可以改成她想展示的主題）。
 - 模型用 `claude-opus-5-5`、effort `low`。想更省可以換 `claude-sonnet-5-5`。
-- 部署平台：Fly.io（後端）＋Vercel（前端）。
+- 前後端包成一個 Go 執行檔，部署在 Railway。
 - 訪客額度數字：每 session 每天 20 回合、全站每天 300 回合。
 - repo 先建成 private，Emily 決定公開時再切換。
 
 ## 19. 留給實作的人決定
 
-- 套件命名與目錄細分、SQLite driver 選擇（偏好純 Go、不需 cgo）。
+- 套件命名與目錄細分。
 - worker 輪詢間隔與退避參數的確切數字。
 - system prompt 的完整文字。
 - 前端元件拆法與視覺細節。

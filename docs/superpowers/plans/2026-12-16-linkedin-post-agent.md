@@ -4,16 +4,17 @@
 
 **Goal:** 做出一個聊天式 agent：幫使用者把技術主題寫成 LinkedIn 貼文草稿，經使用者同意後排程，時間到用 email（擁有者）或 app 內通知（訪客）提醒發文。
 
-**Architecture:** Go 單一程序同時跑 HTTP API、agent 迴圈和排程 worker，資料存 SQLite。agent 是自己寫的 Claude 工具呼叫迴圈，遇到需要同意的工具就把對話存進資料庫並停下，等使用者按同意後接著跑。Next.js 前端用 rewrites 把 `/api/*` 轉給 Go，cookie 是同網域。
+**Architecture:** 一個 Go 執行檔同時提供 React 靜態檔（`embed`）、HTTP API、agent 迴圈和排程 worker，資料存 PostgreSQL。agent 是自己寫的 Claude 工具呼叫迴圈，遇到需要同意的工具就把對話存進資料庫並停下，等使用者按同意後接著跑。開發時 Vite 的 proxy 把 `/api` 轉給 Go。
 
-**Tech Stack:** Go 1.27、`modernc.org/sqlite`（純 Go）、`github.com/anthropics/anthropic-sdk-go/v2`、Resend REST API；Next.js（App Router、TypeScript、Tailwind）、TanStack Query；Fly.io、Vercel、GitHub Actions。
+**Tech Stack:** Go 1.27、PostgreSQL 17（`database/sql`＋`github.com/jackc/pgx/v5/stdlib`）、`github.com/anthropics/anthropic-sdk-go/v2`、Resend REST API；React＋Vite（TypeScript、Tailwind、React Router、TanStack Query）；Railway、GitHub Actions。
 
 **Spec:** `docs/superpowers/specs/2026-12-15-linkedin-post-agent-design.md`
 
 ## Global Constraints
 
-- 後端在 `backend/`（Go module `github.com/YenYuD/linkedin-post-agent/backend`），前端在 `frontend/`。
-- 時間在資料庫一律存 UTC 的 Unix 毫秒（`INTEGER`）；JSON 一律 RFC 3339；「今天」的計算與前端顯示用 `Asia/Taipei`。
+- 後端在 `backend/`（Go module `github.com/YenYuD/linkedin-post-agent/backend`），前端在 `frontend/`；前端 build 輸出到 `backend/internal/web/dist`。
+- 時間欄位用 `timestamptz`；Go 寫入前一律 `.UTC().Truncate(time.Microsecond)`（Postgres 精度）；JSON 一律 RFC 3339；「今天」的計算與前端顯示用 `Asia/Taipei`。
+- 本機資料庫：開發 `postgres://localhost:5432/linkedin_post_agent?sslmode=disable`，測試 `postgres://localhost:5432/linkedin_post_agent_test?sslmode=disable`（已建好；`psql` 在 `/opt/homebrew/opt/postgresql@17/bin`）。
 - 模型 `claude-opus-5-5`，thinking `{type: "adaptive"}`，`effort: "low"`，`max_tokens: 16000`，beta `server-side-fallback-2026-07-01` 加 `fallbacks: "default"`。
 - 貼文狀態只有：`draft`、`scheduled`、`notifying`、`notified`、`posted`、`failed`。
 - 提醒最多嘗試 4 次，失敗後等待 30 秒、2 分、8 分；第 4 次失敗標記 `failed`。
@@ -45,7 +46,7 @@ backend/
   internal/config/config.go       讀環境變數
   internal/clock/clock.go         Clock 介面、Real、Fake
   internal/id/id.go               隨機 id
-  internal/store/store.go         開 SQLite、套 schema
+  internal/store/store.go         連 Postgres、套 schema、測試用獨立 schema
   internal/store/schema.sql       全部資料表
   internal/post/status.go         狀態機
   internal/post/repo.go           貼文存取（含 worker 用的方法）
@@ -63,15 +64,17 @@ backend/
   internal/agent/prompt.go        system prompt
   internal/httpapi/server.go      路由、錯誤格式
   internal/httpapi/*_handlers.go  各組 handler
-frontend/                         Next.js
-Dockerfile, fly.toml, .github/workflows/ci.yml, README.md
+  internal/web/web.go             embed 前端、SPA fallback
+  internal/web/dist/.gitkeep      前端 build 產物放這裡（不進版控，只留 .gitkeep）
+frontend/                         React＋Vite
+Dockerfile, railway.json, .github/workflows/ci.yml, README.md
 ```
 
 每個 package 的測試檔放在同目錄 `*_test.go`。
 
 ---
 
-### Task 1: Go 骨架、設定、時鐘、id、資料庫
+### Task 1: Go 骨架、設定、時鐘、id、資料庫（Postgres）
 
 **Files:**
 - Create: `backend/go.mod`、`backend/cmd/server/main.go`、`backend/internal/config/config.go`、`backend/internal/clock/clock.go`、`backend/internal/id/id.go`、`backend/internal/store/store.go`、`backend/internal/store/schema.sql`
@@ -79,18 +82,19 @@ Dockerfile, fly.toml, .github/workflows/ci.yml, README.md
 
 **Interfaces:**
 - Produces:
-  - `config.Load() (config.Config, error)`；`Config{Addr, DatabasePath, AnthropicAPIKey, OwnerPassword, SessionSecret, ResendAPIKey, OwnerEmail, MailFrom, AppBaseURL string; GlobalDailyLimit, GuestDailyLimit int; CookieSecure bool}`
+  - `config.Load() (config.Config, error)`；`Config{Addr, DatabaseURL, AnthropicAPIKey, OwnerPassword, SessionSecret, ResendAPIKey, OwnerEmail, MailFrom, AppBaseURL string; GlobalDailyLimit, GuestDailyLimit int; CookieSecure bool}`
   - `clock.Clock interface{ Now() time.Time }`、`clock.Real{}`、`clock.NewFake(t time.Time) *clock.Fake`（`Now`、`Advance(d time.Duration)`、`Set(t)`，需併發安全）
   - `id.New() string`（16 bytes `crypto/rand`，hex）
-  - `store.Open(path string) (*sql.DB, error)`：開啟、設定 pragma、套 schema
-  - `store.OpenTest(t testing.TB) *sql.DB`：在 `t.TempDir()` 開一個新資料庫
+  - `store.Open(ctx context.Context, url string) (*sql.DB, error)`：連線、`Ping`、套 schema
+  - `store.ApplySchema(ctx context.Context, db *sql.DB) error`
+  - `store.OpenTest(t testing.TB) *sql.DB`：連 `TEST_DATABASE_URL`（預設本機測試庫），建立隨機名稱的 schema（`t_` + id），用 `search_path=<schema>` 再開一個連線並套 schema，`t.Cleanup` 時 `DROP SCHEMA ... CASCADE`。這樣 `go test ./...` 多個 package 平行跑也不會互相干擾
 
 - [ ] **Step 1: 初始化 module 與相依**
 
 ```bash
 cd backend
 go mod init github.com/YenYuD/linkedin-post-agent/backend
-go get modernc.org/sqlite
+go get github.com/jackc/pgx/v5
 ```
 
 - [ ] **Step 2: 寫 config 的失敗測試**
@@ -109,7 +113,7 @@ func TestLoadDefaults(t *testing.T) {
     c, err := config.Load()
     require.NoError(t, err)
     require.Equal(t, ":8080", c.Addr)
-    require.Equal(t, "data.db", c.DatabasePath)
+    require.Equal(t, "postgres://localhost:5432/linkedin_post_agent?sslmode=disable", c.DatabaseURL)
     require.Equal(t, 300, c.GlobalDailyLimit)
     require.Equal(t, 20, c.GuestDailyLimit)
     require.True(t, c.CookieSecure)
@@ -125,7 +129,7 @@ Expected: FAIL（`config.Load` 未定義）
 
 - [ ] **Step 4: 實作 `config.Load`**
 
-環境變數對應：`ADDR`(預設 `:8080`)、`DATABASE_PATH`(`data.db`)、`ANTHROPIC_API_KEY`(必填)、`OWNER_PASSWORD`(必填)、`SESSION_SECRET`(必填)、`RESEND_API_KEY`、`OWNER_EMAIL`、`MAIL_FROM`(預設 `onboarding@resend.dev`)、`APP_BASE_URL`(預設 `http://localhost:3000`)、`GLOBAL_DAILY_LIMIT`(300)、`GUEST_DAILY_LIMIT`(20)、`COOKIE_SECURE`(預設 true，值為 `false` 才關)。缺必填時錯誤訊息列出變數名。
+環境變數對應：`ADDR`(預設 `:8080`；有 `PORT` 時用 `:`+PORT，Railway 會給)、`DATABASE_URL`(預設本機開發庫)、`ANTHROPIC_API_KEY`(必填)、`OWNER_PASSWORD`(必填)、`SESSION_SECRET`(必填)、`RESEND_API_KEY`、`OWNER_EMAIL`、`MAIL_FROM`(預設 `onboarding@resend.dev`)、`APP_BASE_URL`(預設 `http://localhost:3000`)、`GLOBAL_DAILY_LIMIT`(300)、`GUEST_DAILY_LIMIT`(20)、`COOKIE_SECURE`(預設 true，值為 `false` 才關)。缺必填時錯誤訊息列出變數名。
 
 - [ ] **Step 5: 寫 clock 與 store 的測試**
 
@@ -137,20 +141,19 @@ func TestFakeAdvance(t *testing.T) {
 }
 
 func TestOpenAppliesSchemaIdempotently(t *testing.T) {
-    path := filepath.Join(t.TempDir(), "x.db")
-    db, err := store.Open(path); require.NoError(t, err); db.Close()
-    db, err = store.Open(path); require.NoError(t, err)
+    db := store.OpenTest(t)
+    require.NoError(t, store.ApplySchema(context.Background(), db)) // 再套一次不報錯
     for _, tbl := range []string{"sessions", "posts", "conversations", "pending_actions", "usage_counters"} {
         var n int
-        require.NoError(t, db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, tbl).Scan(&n))
+        require.NoError(t, db.QueryRow(`SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1`, tbl).Scan(&n))
         require.Equal(t, 1, n, tbl)
     }
 }
 
 func TestForeignKeyCascade(t *testing.T) {
     db := store.OpenTest(t)
-    mustExec(t, db, `INSERT INTO sessions(id, role, created_at, expires_at) VALUES ('s1','guest',0,1)`)
-    mustExec(t, db, `INSERT INTO posts(id, session_id, content, language, status, created_at, updated_at) VALUES ('p1','s1','x','zh','draft',0,0)`)
+    mustExec(t, db, `INSERT INTO sessions(id, role, created_at, expires_at) VALUES ('s1','guest',now(),now())`)
+    mustExec(t, db, `INSERT INTO posts(id, session_id, content, language, status, created_at, updated_at) VALUES ('p1','s1','x','zh','draft',now(),now())`)
     mustExec(t, db, `DELETE FROM sessions WHERE id='s1'`)
     var n int
     require.NoError(t, db.QueryRow(`SELECT count(*) FROM posts`).Scan(&n))
@@ -165,22 +168,23 @@ Expected: FAIL（未定義）
 
 - [ ] **Step 7: 實作 clock、id、store 與 schema**
 
-`store.Open`：driver 名 `sqlite`，DSN 加 `_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)`，`db.SetMaxOpenConns(1)`（單機單寫入者，避免 `SQLITE_BUSY`），用 `//go:embed schema.sql` 執行。
+`store.Open`：`sql.Open("pgx", url)`，`SetMaxOpenConns(10)`，`PingContext`，再 `ApplySchema`。`ApplySchema` 用 `//go:embed schema.sql` 執行整份 SQL。
 
-`schema.sql`（全部 `CREATE TABLE IF NOT EXISTS`，時間欄位都是 Unix 毫秒）：
+`schema.sql`（全部 `IF NOT EXISTS`；對話與工具輸入存 `TEXT` 而不是 `jsonb`，因為 `jsonb` 會重排欄位，而 thinking 區塊要原樣送回 Claude）：
 
 ```sql
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, role TEXT NOT NULL CHECK (role IN ('owner','guest')),
-  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+  created_at timestamptz NOT NULL, expires_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS posts (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   content TEXT NOT NULL, language TEXT NOT NULL CHECK (language IN ('zh','en')),
-  status TEXT NOT NULL, publish_at INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
-  next_attempt_at INTEGER, claimed_at INTEGER, last_error TEXT NOT NULL DEFAULT '',
-  notified_at INTEGER, posted_at INTEGER,
-  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+  status TEXT NOT NULL CHECK (status IN ('draft','scheduled','notifying','notified','posted','failed')),
+  publish_at timestamptz, attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz, claimed_at timestamptz, last_error TEXT NOT NULL DEFAULT '',
+  notified_at timestamptz, posted_at timestamptz,
+  created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS posts_due ON posts(status, publish_at);
 CREATE INDEX IF NOT EXISTS posts_session ON posts(session_id, updated_at);
 CREATE TABLE IF NOT EXISTS conversations (
@@ -189,7 +193,7 @@ CREATE TABLE IF NOT EXISTS conversations (
   messages_json TEXT NOT NULL DEFAULT '[]',
   pending_results_json TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL CHECK (status IN ('idle','running','awaiting_approval')),
-  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+  created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS pending_actions (
   id TEXT PRIMARY KEY,
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -197,13 +201,13 @@ CREATE TABLE IF NOT EXISTS pending_actions (
   seq INTEGER NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('pending','approved','rejected')),
   reject_reason TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL, decided_at INTEGER);
+  created_at timestamptz NOT NULL, decided_at timestamptz);
 CREATE TABLE IF NOT EXISTS usage_counters (
-  scope TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL,
+  scope TEXT NOT NULL, day DATE NOT NULL, count INTEGER NOT NULL,
   PRIMARY KEY (scope, day));
 ```
 
-`main.go` 這一步只做：`config.Load` → `store.Open` → `http.ServeMux` 掛 `GET /healthz` 回 `{"ok":true}` → `ListenAndServe`，收到 SIGINT/SIGTERM 時 `Shutdown`。
+`main.go` 這一步只做：`config.Load` → `store.Open(ctx, cfg.DatabaseURL)` → `http.ServeMux` 掛 `GET /healthz` 回 `{"ok":true}` → `ListenAndServe`，收到 SIGINT/SIGTERM 時 `Shutdown`。
 
 - [ ] **Step 8: 執行，確認通過**
 
@@ -214,7 +218,7 @@ Expected: PASS
 
 ```bash
 git add backend
-git commit -m "feat(backend): Go 骨架、設定、SQLite schema"
+git commit -m "feat(backend): Go 骨架、設定、PostgreSQL schema"
 ```
 
 ---
@@ -369,6 +373,10 @@ func TestClaimDueOnlyOnceAndRespectsNextAttempt(t *testing.T) {
     got, _ = r.ClaimDue(ctx); require.Equal(t, 1, got.Attempts)
 }
 
+func TestClaimDueConcurrent(t *testing.T) {
+    // 排一篇到期；開 8 個 goroutine 同時 ClaimDue；剛好 1 個拿到非 nil，其餘 nil、沒有 error
+}
+
 func TestRecoverStale(t *testing.T) {
     // 兩篇被 claim：一篇 claimed_at = T0-3m、一篇 = T0-1m（直接用 SQL 設）
     n, err := r.RecoverStale(ctx, 2*time.Minute)
@@ -389,16 +397,18 @@ Expected: FAIL
 
 - [ ] **Step 3: 實作 Repo**
 
-使用者端每個變更方法的流程：`Get`（帶 session）→ `Next(current, ev)` → `UPDATE posts SET ... WHERE id=? AND session_id=? AND status=?`；影響 0 列時回 `ErrConflict`（被別人先改了）。`Schedule` 在 `Draft` 用 `EvSchedule`、在 `Scheduled` 也用 `EvSchedule`（改時間），並重設 `attempts=0, next_attempt_at=NULL, last_error=''`。`Retry` 把 `publish_at` 設成 now。
+使用者端每個變更方法的流程：`Get`（帶 session）→ `Next(current, ev)` → `UPDATE posts SET ... WHERE id = $1 AND session_id = $2 AND status = $3`；影響 0 列時回 `ErrConflict`（被別人先改了）。`Schedule` 在 `Draft` 用 `EvSchedule`、在 `Scheduled` 也用 `EvSchedule`（改時間），並重設 `attempts=0, next_attempt_at=NULL, last_error=''`。`Retry` 把 `publish_at` 設成 now。
 
 `ClaimDue` 單一陳述式：
 
 ```sql
-UPDATE posts SET status='notifying', claimed_at=?1, updated_at=?1
+UPDATE posts SET status = 'notifying', claimed_at = $1, updated_at = $1
 WHERE id = (SELECT id FROM posts
-            WHERE status='scheduled' AND publish_at <= ?1
-              AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
-            ORDER BY publish_at LIMIT 1)
+            WHERE status = 'scheduled' AND publish_at <= $1
+              AND (next_attempt_at IS NULL OR next_attempt_at <= $1)
+            ORDER BY publish_at
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED)
 RETURNING <所有欄位>
 ```
 
@@ -973,7 +983,7 @@ git commit -m "feat(backend): agent 回合迴圈與同意流程"
     | `ErrLLM` | 502 | `llm_error` |
     | 其他 | 500 | `internal`（訊息不外洩細節，細節寫 log） |
 
-- [ ] **Step 1: 寫測試**（真的 SQLite＋fakeLLM＋fake clock，透過 `httptest.NewServer(httpapi.New(deps))` 與 `cookiejar`）
+- [ ] **Step 1: 寫測試**（`store.OpenTest`＋fakeLLM＋fake clock，透過 `httptest.NewServer(httpapi.New(deps))` 與 `cookiejar`）
 
 ```go
 func TestGuestFlowEndToEnd(t *testing.T) {
@@ -1010,7 +1020,7 @@ Expected: FAIL
 
 - [ ] **Step 4: 改 main.go 組裝**
 
-建立 `clock.Real{}`、repos、`agent.NewClaude(cfg.AnthropicAPIKey)`、worker；`NotifierFor`：查 session role，owner 且 `cfg.ResendAPIKey != "" && cfg.OwnerEmail != ""` 用 `notify.Email`，否則 `scheduler.InAppNotifier{}`（查不到 session 也用 InApp）。背景 goroutine：`worker.Run(ctx, 5*time.Second)`；每小時 `sessions.DeleteExpired`。HTTP 掛 `/healthz` 與 `httpapi.New(...)`。
+建立 `clock.Real{}`、`store.Open(ctx, cfg.DatabaseURL)`、repos、`agent.NewClaude(cfg.AnthropicAPIKey)`、worker；`NotifierFor`：查 session role，owner 且 `cfg.ResendAPIKey != "" && cfg.OwnerEmail != ""` 用 `notify.Email`，否則 `scheduler.InAppNotifier{}`（查不到 session 也用 InApp）。背景 goroutine：`worker.Run(ctx, 5*time.Second)`；每小時 `sessions.DeleteExpired`。HTTP：`/healthz`、`/api/` 交給 `httpapi.New(...)`，其他路徑先回 404（Task 11 換成 `web.Handler()`）。
 
 - [ ] **Step 5: 執行全部測試並手動試跑**
 
@@ -1020,7 +1030,7 @@ Expected: PASS
 Run（需要真的 API key，Emily 執行或在 shell 已有 `ANTHROPIC_API_KEY` 時）：
 
 ```bash
-cd backend && OWNER_PASSWORD=dev SESSION_SECRET=dev COOKIE_SECURE=false go run ./cmd/server
+cd backend && OWNER_PASSWORD=dev SESSION_SECRET=dev COOKIE_SECURE=false go run ./cmd/server   # 預設連本機開發庫
 # 另一個終端
 curl -s -c /tmp/c -X POST localhost:8080/api/auth/guest
 curl -s -b /tmp/c -X POST localhost:8080/api/conversations
@@ -1038,45 +1048,66 @@ git commit -m "feat(backend): HTTP API 與服務組裝"
 
 ---
 
-### Task 11: Next.js 骨架、API client、登入頁
+### Task 11: React＋Vite 骨架、Go embed、API client、登入頁
 
 **Files:**
-- Create: `frontend/`（create-next-app 產生）、`frontend/next.config.ts`（修改 rewrites）、`frontend/src/lib/api.ts`、`frontend/src/lib/types.ts`、`frontend/src/app/login/page.tsx`、`frontend/src/app/providers.tsx`
-- Modify: `frontend/src/app/layout.tsx`
+- Create: `frontend/`（Vite 產生）、`frontend/vite.config.ts`（修改）、`frontend/src/main.tsx`（修改：Router＋QueryClientProvider）、`frontend/src/lib/api.ts`、`frontend/src/lib/types.ts`、`frontend/src/pages/LoginPage.tsx`、`frontend/src/pages/MainPage.tsx`（先放空殼）
+- Create: `backend/internal/web/web.go`、`backend/internal/web/dist/.gitkeep`、`.gitignore`（忽略 `backend/internal/web/dist/*`，保留 `.gitkeep`）
+- Modify: `backend/cmd/server/main.go`（非 `/api/` 路徑改掛 `web.Handler()`）
+- Test: `backend/internal/web/web_test.go`
 
 **Interfaces:**
 - Consumes: Task 10 的 API 與 JSON 形狀
 - Produces:
-  - `types.ts`：`Post`、`PostStatus`、`Me`、`ConversationView`、`Item`、`ActionView`、`ApiError`（欄位名與後端 JSON 完全一致）
+  - `web.Handler() http.Handler`（內部呼叫 `web.HandlerFS(fsys fs.FS) http.Handler`）：`//go:embed all:dist`；路徑對應到檔案就回檔案；找不到檔案且不是 `/api/` 開頭就回 `index.html`（SPA fallback）；沒有 `index.html` 時回 503「前端尚未 build」
+  - `types.ts`：`Post`、`PostStatus`、`Me`、`ConversationView`、`Item`、`ActionView`（欄位名與後端 JSON 完全一致）
   - `api.ts`：`class ApiError extends Error { code: string; status: number }`；函式 `me()`、`loginOwner(password)`、`loginGuest()`、`logout()`、`createConversation()`、`getConversation(id)`、`sendMessage(id, text)`、`approve(actionId)`、`reject(actionId, reason)`、`listPosts()`、`updatePost(id, patch)`、`schedulePost(id, publishAt)`、`unschedulePost(id)`、`retryPost(id)`、`markPosted(id)`、`deletePost(id)`；全部打相對路徑 `/api/...`、`credentials: "same-origin"`
+  - 路由：`/login` → `LoginPage`，`/` → `MainPage`
 
-- [ ] **Step 1: 建專案**
+- [ ] **Step 1: 寫 web handler 測試**
 
-```bash
-npx create-next-app@latest frontend --ts --tailwind --eslint --app --src-dir --use-npm --yes
-cd frontend && npm i @tanstack/react-query
+```go
+func TestSPAFallback(t *testing.T) {
+    h := HandlerFS(fstest.MapFS{"index.html": {Data: []byte("<html>app</html>")}, "assets/a.js": {Data: []byte("js")}})
+    // GET /assets/a.js → "js"；GET /login → "<html>app</html>"；GET /api/nope → 404
+}
+func TestNoIndex503(t *testing.T) { /* HandlerFS(fstest.MapFS{}) → GET / 回 503 */ }
 ```
 
-- [ ] **Step 2: rewrites**
+- [ ] **Step 2: 執行，確認失敗**
 
-`next.config.ts`：`rewrites` 把 `/api/:path*` 轉到 `${process.env.BACKEND_URL ?? "http://localhost:8080"}/api/:path*`。
+Run: `cd backend && go test ./internal/web/`
+Expected: FAIL
 
-- [ ] **Step 3: 寫 types、api client、QueryClientProvider（providers.tsx）、登入頁**
+- [ ] **Step 3: 實作 `web.go`，main.go 改掛 `web.Handler()`**
+
+- [ ] **Step 4: 建前端專案**
+
+```bash
+npm create vite@latest frontend -- --template react-ts
+cd frontend && npm i && npm i react-router-dom @tanstack/react-query && npm i -D tailwindcss @tailwindcss/vite
+```
+
+`vite.config.ts`：加 `tailwindcss()` plugin；`server.proxy = { "/api": "http://localhost:8080" }`；`build.outDir = "../backend/internal/web/dist"`、`build.emptyOutDir = true`。`package.json` 的 `build` script 結尾加 `&& touch ../backend/internal/web/dist/.gitkeep`（build 會清空資料夾）。`src/index.css` 換成 `@import "tailwindcss";`。
+
+- [ ] **Step 5: 寫 types、api client、路由、登入頁**
 
 登入頁：標題「LinkedIn 發文助理」；一句說明「跟 AI 聊你學到的技術，它幫你寫成貼文，並在你想發的時間提醒你。」；主按鈕「以訪客試用」（呼叫 `loginGuest` 後導到 `/`）；下方小字「訪客的提醒是 app 內通知，不會寄信，也不會發到 LinkedIn。」；摺疊區「擁有者登入」放密碼框。錯誤 `bad_password` 顯示「密碼錯誤」，`too_many_attempts` 顯示「嘗試太多次，請一分鐘後再試」。
 
-- [ ] **Step 4: 驗證**
+- [ ] **Step 6: 驗證**
 
-Run: `cd frontend && npm run lint && npm run build`
-Expected: 兩者成功
+Run: `cd frontend && npm run lint && npm run build && cd ../backend && go test ./internal/web/ && go build ./...`
+Expected: 全部成功，`backend/internal/web/dist/index.html` 存在
 
-手動：後端（`COOKIE_SECURE=false`）與 `npm run dev` 同時跑，開 `http://localhost:3000/login` 按「以訪客試用」，DevTools 看到 `sid` cookie 且網址導到 `/`。
+手動：
+1. 開發模式：後端 `COOKIE_SECURE=false go run ./cmd/server`，前端 `npm run dev`，開 `http://localhost:5173/login` 按「以訪客試用」，DevTools 看到 `sid` cookie 且導到 `/`。
+2. 正式模式：`npm run build` 後重啟 Go，開 `http://localhost:8080/login` 一樣能用，在 `/` 重新整理不會 404。
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
-git add frontend
-git commit -m "feat(frontend): Next.js 骨架、API client、登入頁"
+git add frontend backend/internal/web backend/cmd/server .gitignore
+git commit -m "feat(frontend): React＋Vite 骨架、Go embed 前端、登入頁"
 ```
 
 ---
@@ -1084,7 +1115,8 @@ git commit -m "feat(frontend): Next.js 骨架、API client、登入頁"
 ### Task 12: 主畫面（聊天、確認卡、預設題目、貼文列表、提醒）
 
 **Files:**
-- Create: `frontend/src/app/page.tsx`、`frontend/src/components/Chat.tsx`、`frontend/src/components/ApprovalCard.tsx`、`frontend/src/components/PresetTopics.tsx`、`frontend/src/components/PostsPanel.tsx`、`frontend/src/components/PostEditor.tsx`、`frontend/src/components/ReminderToast.tsx`、`frontend/src/config/presets.ts`、`frontend/src/lib/linkedin.ts`、`frontend/src/lib/time.ts`
+- Modify: `frontend/src/pages/MainPage.tsx`
+- Create: `frontend/src/components/Chat.tsx`、`frontend/src/components/ApprovalCard.tsx`、`frontend/src/components/PresetTopics.tsx`、`frontend/src/components/PostsPanel.tsx`、`frontend/src/components/PostEditor.tsx`、`frontend/src/components/ReminderToast.tsx`、`frontend/src/config/presets.ts`、`frontend/src/lib/linkedin.ts`、`frontend/src/lib/time.ts`
 
 **Interfaces:**
 - Consumes: Task 11 的 `api.ts`、`types.ts`
@@ -1105,7 +1137,7 @@ git commit -m "feat(frontend): Next.js 骨架、API client、登入頁"
 
 - [ ] **Step 2: 實作主畫面**
 
-- `page.tsx`：`me()` 回 401 時導到 `/login`。桌面（`lg:`）左右兩欄：左 Chat、右 PostsPanel；小螢幕上方分頁切換「聊天／貼文」。頂部列：「LinkedIn 發文助理」、身分（訪客顯示「訪客・今天剩 N 次」）、「新對話」、「登出」。
+- `MainPage.tsx`：`me()` 回 401 時導到 `/login`。桌面（`lg:`）左右兩欄：左 Chat、右 PostsPanel；小螢幕上方分頁切換「聊天／貼文」。頂部列：「LinkedIn 發文助理」、身分（訪客顯示「訪客・今天剩 N 次」）、「新對話」、「登出」。
 - 目前對話 id 存在 `localStorage`（key `conversationId`）；沒有或 404 時 `createConversation()`。
 - `Chat`：訊息清單依 `items` 畫——`user` 右側氣泡、`assistant` 左側氣泡（保留換行）、`tool` 一行灰字摘要（有 `post_id` 時可點，點了讓右側對應貼文高亮並捲到可見）、`approval` 用 `ApprovalCard`。送出中顯示「思考中…」並停用輸入框。`items` 為空時顯示 `PresetTopics`，點了直接 `sendMessage`。`notice` 非空時在最下方顯示黃色提示。
 - `ApprovalCard`：標題依工具（「排程提醒」／「取消排程」），內容預覽（最多 6 行，可展開），`publish_at` 用 `formatTaipei`；按鈕「同意」「拒絕」，拒絕展開一個可選的理由輸入框再按「送出拒絕」。卡片狀態非 `pending` 時只顯示「已同意」或「已拒絕」。按鈕送出中停用（避免連按）。
@@ -1119,7 +1151,7 @@ git commit -m "feat(frontend): Next.js 骨架、API client、登入頁"
 Run: `cd frontend && npm run lint && npm run build`
 Expected: 兩者成功
 
-手動（後端＋前端 dev 同時跑，有真的 API key）：
+手動（後端＋`npm run dev` 同時跑，開 `http://localhost:5173`，有真的 API key）：
 1. 訪客登入，點第一個預設題目 → 看到「已建立草稿」與說明，右側出現草稿。
 2. 回「可以，明天早上九點提醒我」→ 出現排程確認卡，時間顯示台北時間 09:00。
 3. 按同意 → 右側變「已排程」。
@@ -1135,49 +1167,57 @@ git commit -m "feat(frontend): 聊天、確認卡、貼文列表與提醒"
 
 ---
 
-### Task 13: Docker、Fly.io、Vercel、CI
+### Task 13: Docker、Railway、CI
 
 **Files:**
-- Create: `Dockerfile`、`fly.toml`、`.dockerignore`、`.github/workflows/ci.yml`
+- Create: `Dockerfile`、`.dockerignore`、`railway.json`、`.github/workflows/ci.yml`
 
 **Interfaces:**
-- Consumes: Task 10 的 `cmd/server`、Task 11 的 `BACKEND_URL`
+- Consumes: Task 10 的 `cmd/server`、Task 11 的 `web` 與 Vite 設定
 
-- [ ] **Step 1: Dockerfile（多階段）**
+- [ ] **Step 1: Dockerfile（三階段，context 是 repo 根目錄）**
 
-建置階段 `golang:1.27`，`CGO_ENABLED=0 go build -o /server ./cmd/server`（context 是 `backend/`）；執行階段 `gcr.io/distroless/static-debian12`，`EXPOSE 8080`，`DATABASE_PATH=/data/app.db`。
+1. `node:22` 階段：複製 `frontend/`，`npm ci && npm run build`
+2. `golang:1.27` 階段：複製 `backend/`，再把第 1 階段的產物複製到 `internal/web/dist`，`CGO_ENABLED=0 go build -o /server ./cmd/server`
+3. `gcr.io/distroless/static-debian12`：只放 `/server`，`EXPOSE 8080`
 
-- [ ] **Step 2: fly.toml**
+`.dockerignore`：`**/node_modules`、`.git`、`docs`。
 
-app 名 `linkedin-post-agent-emily`（被佔用就讓 Emily 換），`primary_region = "nrt"`，`[mounts] source="data" destination="/data"`，`[http_service] internal_port=8080 force_https=true auto_stop_machines="off" min_machines_running=1`（worker 要一直跑），health check `GET /healthz`。
+- [ ] **Step 2: railway.json**
+
+```json
+{ "$schema": "https://railway.com/railway.schema.json",
+  "build": { "builder": "DOCKERFILE", "dockerfilePath": "Dockerfile" },
+  "deploy": { "healthcheckPath": "/healthz", "restartPolicyType": "ON_FAILURE" } }
+```
+
+欄位名以 Railway 文件為準，寫之前查一次。
 
 - [ ] **Step 3: CI**
 
-`.github/workflows/ci.yml`：push 與 PR 觸發；job `backend`：setup-go（`go-version-file: backend/go.mod`）、`go vet ./...`、`go test ./... -race`；job `frontend`：setup-node 22、`npm ci`、`npm run lint`、`npm run build`。
+`.github/workflows/ci.yml`：push 與 PR 觸發。
+- job `backend`：`services.postgres`（image `postgres:17`，`POSTGRES_PASSWORD=postgres`，`POSTGRES_DB=test`，health check `pg_isready`，port 5432）；env `TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/test?sslmode=disable`；setup-go（`go-version-file: backend/go.mod`）；`go vet ./...`；`go test ./... -race`。
+- job `frontend`：setup-node 22、`npm ci`、`npm run lint`、`npm run build`。
+- job `docker`：`docker build .`（本機沒有 Docker，靠 CI 驗證映像檔能建）。
 
-- [ ] **Step 4: 本機驗證**
-
-Run: `docker build -t lpa backend -f Dockerfile && docker run --rm -e OWNER_PASSWORD=x -e SESSION_SECRET=x -e ANTHROPIC_API_KEY=x -p 8080:8080 lpa` 然後 `curl localhost:8080/healthz`
-Expected: `{"ok":true}`
-
-- [ ] **Step 5: Commit 並推上去，看 CI**
+- [ ] **Step 4: Commit 並推上去，看 CI**
 
 ```bash
-git add Dockerfile fly.toml .dockerignore .github
-git commit -m "chore: Docker、Fly.io 設定與 CI"
+git add Dockerfile .dockerignore railway.json .github
+git commit -m "chore: Dockerfile、Railway 設定與 CI"
 ```
 
-推上去後用 `gh run watch`（以 YenYuD 的 token）看 CI，兩個 job 都綠才算完成。
+推上去後用 `gh run watch`（以 YenYuD 的 token）看 CI，三個 job 都綠才算完成。
 
-- [ ] **Step 6: 部署（需要 Emily 的帳號，逐項請她做或授權）**
+- [ ] **Step 5: 部署（需要 Emily 的帳號，逐項請她做或授權）**
 
-1. `fly launch --no-deploy --copy-config`、`fly volumes create data --size 1 --region nrt`
-2. `fly secrets set ANTHROPIC_API_KEY=... OWNER_PASSWORD=... SESSION_SECRET=$(openssl rand -hex 32) RESEND_API_KEY=... OWNER_EMAIL=... APP_BASE_URL=https://<vercel 網址>`
-3. `fly deploy`，`curl https://<app>.fly.dev/healthz`
-4. Vercel 匯入 repo，Root Directory 設 `frontend`，環境變數 `BACKEND_URL=https://<app>.fly.dev`
+1. Railway 新專案 → Deploy from GitHub repo（`YenYuD/linkedin-post-agent`）
+2. 同專案加 PostgreSQL；在 app 服務的變數設 `DATABASE_URL=${{Postgres.DATABASE_URL}}`
+3. 其他變數：`ANTHROPIC_API_KEY`、`OWNER_PASSWORD`、`SESSION_SECRET`（`openssl rand -hex 32`）、`RESEND_API_KEY`、`OWNER_EMAIL`、`APP_BASE_URL`（Railway 給的網址）
+4. Settings → Networking → Generate Domain；`curl https://<domain>/healthz`
 5. Anthropic Console 設每月花費上限
 
-Expected: 從 Vercel 網址完成 Task 12 Step 3 的 1～4；擁有者登入後排程 1 分鐘後的提醒，收到 email。
+Expected: 從 Railway 網址完成 Task 12 Step 3 的 1～4；擁有者登入後排程 1 分鐘後的提醒，收到 email。
 
 ---
 
@@ -1188,7 +1228,7 @@ Expected: 從 Vercel 網址完成 Task 12 Step 3 的 1～4；擁有者登入後�
 
 - [ ] **Step 1: 寫 README**
 
-段落：一句話介紹與 demo 網址；影片（Emily 錄好後放連結或 GIF）；功能；架構圖、agent 回合循序圖、狀態機（從規格第 5、8、10 節複製 Mermaid）；設計決策（為什麼自己寫 agent 迴圈而不用 Tool Runner／Managed Agents、怎麼跨 HTTP 請求暫停等同意、怎麼避免重複提醒——條件式更新＋idempotency key＋中斷不自動重寄、為什麼提醒發文而不是自動發文、為什麼 SQLite、訪客防濫用）；本機啟動（後端環境變數、`go run`、`npm run dev`）；測試（`go test ./...`）。
+段落：一句話介紹與 demo 網址；影片（Emily 錄好後放連結或 GIF）；功能；架構圖、agent 回合循序圖、狀態機（從規格第 5、8、10 節複製 Mermaid）；設計決策（為什麼自己寫 agent 迴圈而不用 Tool Runner／Managed Agents、怎麼跨 HTTP 請求暫停等同意、怎麼避免重複提醒——`FOR UPDATE SKIP LOCKED`＋idempotency key＋中斷不自動重寄、為什麼提醒發文而不是自動發文、為什麼前後端包成一個執行檔、訪客防濫用）；本機啟動（`brew install postgresql@17`、建兩個資料庫、後端環境變數、`go run`、`npm run dev`）；測試（`go test ./...`）。
 
 - [ ] **Step 2: 檢查 Mermaid 能在 GitHub 正常顯示**（推上去後打開 repo 首頁看）
 
