@@ -7,12 +7,12 @@
 
 同事可以內推一個後端職缺，條件是要有全端作品集，後端最好用 Go。這個專案就是那份作品集。
 
-題目參考 Meta 的 Muse：agent 不只回答問題，會實際動手做事，而且有影響的動作都要先經過使用者同意。這裡的「事」是 Emily 自己會用到的：把工作上學到的技術寫成 LinkedIn 貼文，排程發出去。
+題目參考 Meta 的 Muse：agent 不只回答問題，會實際動手做事，而且有影響的動作都要先經過使用者同意。這裡的「事」是 Emily 自己會用到的：把工作上學到的技術寫成 LinkedIn 貼文，排程在想發的時間提醒她發。
 
-**不會真的發到 LinkedIn。** Emily 不想真的發文，LinkedIn API 也不能存成草稿（官方文件：建立貼文時 `lifecycleState` 只接受 `PUBLISHED`）。所以全站都是「模擬發文」：排程時間到，後端用 `DemoPublisher` 把貼文標記為「已發出」並寫紀錄，不打 LinkedIn。要真的發時，使用者按草稿上的「在 LinkedIn 開啟」，在 LinkedIn 自己的發文框裡決定要不要發。
+**排程是「提醒發文」，不是自動發文。** Emily 不想讓程式自動發文，LinkedIn API 也不能存成草稿（官方文件：建立貼文時 `lifecycleState` 只接受 `PUBLISHED`）。所以排程時間到，後端寄一封 email 提醒，信裡有貼文內容和「在 LinkedIn 開啟」連結；使用者點開，內容已填在 LinkedIn 發文框，自己按發布。這是 Buffer、Later 這類工具在不能自動發的平台上用的「提醒發文」模式。不串 LinkedIn API。
 
 成功的樣子：
-- 面試官打開公開網址，用訪客身分就能試：點一個預設題目（或自己打）→ agent 寫草稿 → 使用者滿意後，agent 提議排程，跳確認卡 → 按同意 → 時間到自動「模擬發出」。
+- 面試官打開公開網址，用訪客身分就能試：點一個預設題目（或自己打）→ agent 寫草稿 → 使用者滿意後，agent 提議排程，跳確認卡 → 按同意 → 時間到收到「該發文了」提醒（訪客是 app 內通知，擁有者是 email）。
 - 面試官讀 GitHub 程式碼時，看到紮實的 Go 後端：agent 工具呼叫迴圈、可中斷等待使用者同意、持久化排程、重試、狀態機、測試。
 - README 有架構圖、設計決策說明和一支操作影片。
 
@@ -59,7 +59,7 @@ agent 迴圈的實作方式：
 | SDK 的 Tool Runner | 迴圈由 SDK 跑，不適合「暫停好幾分鐘、跨 HTTP 請求等使用者按同意」 | 不採用 |
 | **自己寫手動迴圈，對話歷史存資料庫** | 可以在需要同意的工具前停下，存檔，等使用者按了再接著跑 | **採用** |
 
-發文端：發文器做成 interface，第一版只有 `DemoPublisher`。README 說明「實作一個 LinkedIn 版的 Publisher 就能真的發」，但不實作。
+提醒端：做成 `Notifier` interface。擁有者用 `EmailNotifier`（透過 Resend 寄信），訪客用 `InAppNotifier`（只改狀態，前端輪詢時跳通知）。README 說明「多寫一個 LinkedIn 版就能自動發」，但不實作。
 
 ## 5. 系統架構
 
@@ -83,7 +83,8 @@ flowchart LR
   API --> DB
   AG --> DB
   W --> DB
-  W -- Publisher interface --> DP[DemoPublisher]
+  W -- Notifier interface --> EM[Resend email]
+  EM -. 信裡的連結 .-> LI
   FE -. 「在 LinkedIn 開啟」 .-> LI
 ```
 
@@ -130,7 +131,7 @@ linkedin-post-agent/
 
 **pending_actions**：`id`、`conversation_id`、`tool_use_id`、`tool_name`、`input_json`、`status`（pending / approved / rejected）、`created_at`、`decided_at`
 
-**posts**：`id`、`session_id`、`content`、`language`（zh / en）、`status`、`publish_at`、`attempts`、`next_attempt_at`、`claimed_at`、`last_error`、`external_id`、`published_at`、`created_at`、`updated_at`
+**posts**：`id`、`session_id`、`content`、`language`（zh / en）、`status`、`publish_at`、`attempts`、`next_attempt_at`、`claimed_at`、`last_error`、`notified_at`、`posted_at`、`created_at`、`updated_at`
 
 **usage_counters**：`scope`（session id 或 global）、`date`、`count`
 
@@ -144,13 +145,15 @@ stateDiagram-v2
   draft --> scheduled: 排程（agent 需同意／使用者直接操作）
   scheduled --> draft: 取消排程
   scheduled --> scheduled: 改內容或時間
-  scheduled --> publishing: worker 搶到
-  publishing --> published: 發文成功
-  publishing --> scheduled: 可重試的失敗，次數未滿
-  publishing --> failed: 不可重試，或次數用完，或中斷
+  scheduled --> notifying: worker 搶到
+  notifying --> notified: 提醒送出
+  notifying --> scheduled: 可重試的失敗，次數未滿
+  notifying --> failed: 不可重試，或次數用完，或中斷
+  notified --> posted: 使用者按「我已發出」
   failed --> scheduled: 手動重試
   draft --> [*]: 刪除
-  published --> [*]
+  notified --> [*]
+  posted --> [*]
 ```
 
 規則：
@@ -162,17 +165,17 @@ stateDiagram-v2
 ## 9. 排程 worker
 
 - 每 5 秒查一次。
-- 搶貼文用一個原子更新：把「`status = scheduled` 且 `publish_at <= now` 且（`next_attempt_at` 為空或 `<= now`）」的一筆改成 `publishing`、寫入 `claimed_at`，用 `RETURNING` 拿到那筆。單一程序加上這個條件式更新，就不會同一篇發兩次。
-- 呼叫 `Publisher.Publish`：
-  - 成功：`published`，寫 `external_id`、`published_at`。
+- 搶貼文用一個原子更新：把「`status = scheduled` 且 `publish_at <= now` 且（`next_attempt_at` 為空或 `<= now`）」的一筆改成 `notifying`、寫入 `claimed_at`，用 `RETURNING` 拿到那筆。單一程序加上這個條件式更新，就不會同一篇提醒兩次。
+- 依貼文所屬 session 的身分選 Notifier，呼叫 `Notify`：
+  - 成功：`notified`，寫 `notified_at`。
   - 可重試的錯誤（網路、5xx、429）：`attempts + 1`，用指數退避算 `next_attempt_at`（例如 30 秒、2 分、8 分），狀態回 `scheduled`。最多 3 次。
   - 不可重試的錯誤（4xx、token 失效）或次數用完：`failed`，寫 `last_error`。
-- 啟動時復原：`publishing` 且 `claimed_at` 超過 2 分鐘的，改成 `failed`，錯誤訊息寫「發文過程中斷，請手動重試」。（DemoPublisher 不會真的重複發，但規則照真實情境設計，面試時可以講。）**不自動重發**，避免重複。
+- 啟動時復原：`notifying` 且 `claimed_at` 超過 2 分鐘的，改成 `failed`，錯誤訊息寫「提醒過程中斷，請確認信箱後再手動重試」。**不自動重寄**，避免重複寄信。另外寄信時帶 Resend 的 idempotency key（用貼文 id＋排程時間），就算重試也不會寄兩封。
 - 時間來源用可注入的 clock，測試才能控制時間。
 
 ```go
-type Publisher interface {
-    Publish(ctx context.Context, p Post) (externalID string, err error)
+type Notifier interface {
+    Notify(ctx context.Context, p Post) error
 }
 ```
 
@@ -262,6 +265,7 @@ sequenceDiagram
 | POST | `/api/posts/{id}/schedule` | 直接排程（使用者自己操作，不需確認卡） |
 | POST | `/api/posts/{id}/unschedule` | 取消排程 |
 | POST | `/api/posts/{id}/retry` | 失敗的重試 |
+| POST | `/api/posts/{id}/mark-posted` | 標記「我已發出」 |
 | DELETE | `/api/posts/{id}` | 刪除草稿 |
 | GET | `/healthz` | 健康檢查 |
 
@@ -270,15 +274,15 @@ sequenceDiagram
 ## 12. 前端（Next.js）
 
 - App Router＋TypeScript＋Tailwind。資料抓取用 TanStack Query。
-- **`/login`**：密碼輸入框，下方「以訪客試用」按鈕，說明本站只做模擬發文，不會真的發到 LinkedIn。
+- **`/login`**：密碼輸入框，下方「以訪客試用」按鈕，說明訪客的提醒是 app 內通知，不會寄信，也不會發到 LinkedIn。
 - **`/`（主畫面）**：桌面版左邊聊天、右邊貼文列表；手機版用分頁切換。
   - 預設題目：新對話時，聊天框上方顯示 4 個題目按鈕，點了直接送出。題目取自 Emily 實際做過的事，例如「React Native 升級新架構踩到的坑」「deeplink 解碼卡頓怎麼修」「用 Go 寫排程怎麼避免重複發文」「怎麼用 MSW 在 App 裡做 API mock」。題目清單放在前端設定檔，方便改。
   - 聊天區：訊息氣泡、「思考中」狀態、確認卡（貼文預覽、發文時間、同意／拒絕按鈕，拒絕可填理由）、草稿卡（點了右邊列表對應的貼文會亮起來）。
   - 貼文列表：依狀態分組，每筆顯示狀態標籤、時間、內容前兩行。點開可以編輯、排程、取消、重試、刪除。
   - 每篇貼文（任何狀態）都有「在 LinkedIn 開啟」按鈕：開新分頁到 LinkedIn 發文框並預先填好內容。預計用 `https://www.linkedin.com/feed/?shareActive=true&text=<URL 編碼內容>`，**這不是官方文件記載的網址，實作第一天要先實測**；不能用就改成「複製內容」並開 `https://www.linkedin.com/feed/`，畫面提示「內容已複製，貼上即可」。
-  - 頂部標示「模擬發文：排程時間到只會記錄，不會真的發到 LinkedIn」。
+  - 貼文變成 `notified` 時跳出「該發文了」通知，帶「在 LinkedIn 開啟」按鈕。`notified` 的貼文有「我已發出」按鈕，按了變 `posted`。
   - 頂部顯示目前身分與訪客剩餘額度。
-- 貼文列表每 10 秒自動更新一次，才看得到 worker 把狀態改成已發出。
+- 貼文列表每 10 秒自動更新一次，才看得到 worker 把狀態改成已提醒。
 
 畫面細節（顏色、字體、間距）由實作者決定，乾淨好讀就好。
 
@@ -297,9 +301,10 @@ GitHub Actions：push 和 PR 時跑 `go vet`、`go test`、前端 `lint` 和 `bu
 
 ## 14. 部署
 
-- 後端：Dockerfile 多階段建置，Fly.io 一台機器，掛 volume 存 SQLite。環境變數：`ANTHROPIC_API_KEY`、`OWNER_PASSWORD`、`SESSION_SECRET`、`DATABASE_PATH`、`GLOBAL_DAILY_LIMIT`。
+- 後端：Dockerfile 多階段建置，Fly.io 一台機器，掛 volume 存 SQLite。環境變數：`ANTHROPIC_API_KEY`、`OWNER_PASSWORD`、`SESSION_SECRET`、`DATABASE_PATH`、`GLOBAL_DAILY_LIMIT`、`RESEND_API_KEY`、`OWNER_EMAIL`、`MAIL_FROM`、`APP_BASE_URL`（信裡連回 app 用）。
 - 前端：Vercel，環境變數 `BACKEND_URL` 給 rewrites 用。
-- Emily 需要自己做的：建 Fly.io 和 Vercel 帳號（或用既有的）、填入密鑰、Anthropic Console 設花費上限。
+- Emily 需要自己做的：建 Fly.io、Vercel、Resend 帳號（或用既有的）、填入密鑰、Anthropic Console 設花費上限。Resend 沒驗證網域時只能寄到註冊帳號的信箱，剛好只寄給擁有者，夠用。
+- Email 內容：主旨「該發 LinkedIn 了：<貼文第一行>」，內文是完整貼文、「在 LinkedIn 開啟」按鈕、回 app 的連結。純文字＋簡單 HTML 兩版。
 
 ## 15. README（作品集門面）
 
@@ -312,12 +317,11 @@ GitHub Actions：push 和 PR 時跑 `go vet`、`go test`、前端 `lint` 和 `bu
 
 | 日期 | 內容 |
 |---|---|
-| 12/15（一） | repo、Go 骨架、SQLite schema、狀態機＋測試 |
-| 12/16（二） | 排程 worker、Publisher interface、DemoPublisher＋測試 |
-| 12/17（三） | agent 迴圈、工具、確認流程＋測試 |
-| 12/18（四） | HTTP API、身分與額度；Next.js 登入頁與主畫面 |
-| 12/19（五） | 前端收尾、部署 Fly.io＋Vercel、CI |
-| 12/20（六） | README、錄影片、修 bug |
+| 12/16（三） | Go 骨架、SQLite schema、狀態機、排程 worker、Notifier interface＋測試；實測 LinkedIn 預填網址 |
+| 12/17（四） | agent 迴圈、工具、確認流程＋測試 |
+| 12/18（五） | HTTP API、身分與額度、EmailNotifier；Next.js 登入頁與主畫面 |
+| 12/19（六） | 前端收尾、部署 Fly.io＋Vercel、CI |
+| 12/20（日） | README、錄影片、修 bug |
 
 ## 17. 延伸（時間夠才做，依序）
 
