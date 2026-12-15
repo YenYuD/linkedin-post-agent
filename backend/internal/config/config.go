@@ -10,7 +10,8 @@ import (
 type Config struct {
 	Addr             string
 	DatabaseURL      string
-	AnthropicAPIKey  string
+	OpenAIAPIKey     string
+	OpenAIModel      string
 	OwnerPassword    string
 	SessionSecret    string
 	ResendAPIKey     string
@@ -24,16 +25,17 @@ type Config struct {
 
 func Load() (Config, error) {
 	c := Config{
-		Addr:            env("ADDR", ""),
-		DatabaseURL:     env("DATABASE_URL", "postgres://localhost:5432/linkedin_post_agent?sslmode=disable"),
-		AnthropicAPIKey: os.Getenv("ANTHROPIC_API_KEY"),
-		OwnerPassword:   os.Getenv("OWNER_PASSWORD"),
-		SessionSecret:   os.Getenv("SESSION_SECRET"),
-		ResendAPIKey:    os.Getenv("RESEND_API_KEY"),
-		OwnerEmail:      os.Getenv("OWNER_EMAIL"),
-		MailFrom:        env("MAIL_FROM", "onboarding@resend.dev"),
-		AppBaseURL:      env("APP_BASE_URL", "http://localhost:5173"),
-		CookieSecure:    os.Getenv("COOKIE_SECURE") != "false",
+		Addr:          env("ADDR", ""),
+		DatabaseURL:   env("DATABASE_URL", "postgres://localhost:5432/linkedin_post_agent?sslmode=disable"),
+		OpenAIAPIKey:  os.Getenv("OPENAI_API_KEY"),
+		OpenAIModel:   env("OPENAI_MODEL", "gpt-5.4-mini"),
+		OwnerPassword: os.Getenv("OWNER_PASSWORD"),
+		SessionSecret: os.Getenv("SESSION_SECRET"),
+		ResendAPIKey:  os.Getenv("RESEND_API_KEY"),
+		OwnerEmail:    os.Getenv("OWNER_EMAIL"),
+		MailFrom:      env("MAIL_FROM", "onboarding@resend.dev"),
+		AppBaseURL:    env("APP_BASE_URL", "http://localhost:5173"),
+		CookieSecure:  os.Getenv("COOKIE_SECURE") != "false",
 	}
 	if c.Addr == "" {
 		if port := os.Getenv("PORT"); port != "" {
@@ -45,9 +47,9 @@ func Load() (Config, error) {
 
 	var missing []string
 	for name, v := range map[string]string{
-		"ANTHROPIC_API_KEY": c.AnthropicAPIKey,
-		"OWNER_PASSWORD":    c.OwnerPassword,
-		"SESSION_SECRET":    c.SessionSecret,
+		"OPENAI_API_KEY": c.OpenAIAPIKey,
+		"OWNER_PASSWORD": c.OwnerPassword,
+		"SESSION_SECRET": c.SessionSecret,
 	} {
 		if v == "" {
 			missing = append(missing, name)
