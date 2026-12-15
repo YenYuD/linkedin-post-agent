@@ -109,7 +109,7 @@ func (c *OpenAI) ToolResults(results []ToolResult) []json.RawMessage {
 func (c *OpenAI) Next(ctx context.Context, system string, history []json.RawMessage, tools []ToolDef) (*Reply, error) {
 	messages := make([]json.RawMessage, 0, len(history)+1)
 	messages = append(messages, mustJSON(map[string]string{"role": "system", "content": system}))
-	messages = append(messages, history...)
+	messages = append(messages, repairToolResults(history)...)
 
 	body := map[string]any{
 		"model":    c.Model,
@@ -199,4 +199,46 @@ func (c *OpenAI) Next(ctx context.Context, system string, history []json.RawMess
 	}
 	reply.Raw = mustJSON(stored)
 	return reply, nil
+}
+
+const interruptedResult = "錯誤：這個動作被中斷，沒有確定執行完成，請先用 list_posts 確認狀態"
+
+// repairToolResults makes sure every assistant tool call is answered by a tool message
+// before the next non-tool message. A turn cut short (timeout, restart, failed save) can
+// leave calls unanswered, which the API rejects; answering them as interrupted keeps the
+// conversation usable.
+func repairToolResults(history []json.RawMessage) []json.RawMessage {
+	out := make([]json.RawMessage, 0, len(history))
+	var open []string
+	answered := map[string]bool{}
+	flush := func() {
+		for _, id := range open {
+			if !answered[id] {
+				out = append(out, mustJSON(map[string]string{"role": "tool", "tool_call_id": id, "content": interruptedResult}))
+			}
+		}
+		open = nil
+	}
+	for _, raw := range history {
+		var m struct {
+			Role       string       `json:"role"`
+			ToolCalls  []oaToolCall `json:"tool_calls"`
+			ToolCallID string       `json:"tool_call_id"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil {
+			continue
+		}
+		if m.Role == "tool" {
+			answered[m.ToolCallID] = true
+			out = append(out, raw)
+			continue
+		}
+		flush()
+		out = append(out, raw)
+		for _, tc := range m.ToolCalls {
+			open = append(open, tc.ID)
+		}
+	}
+	flush()
+	return out
 }

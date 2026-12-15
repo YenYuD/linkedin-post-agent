@@ -119,3 +119,31 @@ func TestToolResultsFormat(t *testing.T) {
 	require.JSONEq(t, `{"role":"tool","tool_call_id":"call_1","content":"{\"ok\":true}"}`, string(msgs[0]))
 	require.JSONEq(t, `{"role":"tool","tool_call_id":"call_2","content":"錯誤：找不到貼文"}`, string(msgs[1]))
 }
+
+func TestOpenAIRepairsDanglingToolCalls(t *testing.T) {
+	var body map[string]any
+	c := fakeOpenAI(t, 200, `{"choices":[{"message":{"role":"assistant","content":"好"},"finish_reason":"stop"}]}`, &body, nil)
+	history := []json.RawMessage{
+		c.UserMessage("排程"),
+		json.RawMessage(`{"role":"assistant","content":null,"tool_calls":[` +
+			`{"id":"c1","type":"function","function":{"name":"list_posts","arguments":"{}"}},` +
+			`{"id":"c2","type":"function","function":{"name":"schedule_post","arguments":"{}"}}]}`),
+		json.RawMessage(`{"role":"tool","tool_call_id":"c1","content":"ok"}`),
+		c.UserMessage("剛剛怎麼了"),
+		json.RawMessage(`{"role":"assistant","content":null,"tool_calls":[{"id":"c3","type":"function","function":{"name":"list_posts","arguments":"{}"}}]}`),
+	}
+	_, err := c.Next(context.Background(), "S", history, nil)
+	require.NoError(t, err)
+	msgs := body["messages"].([]any)
+	roles := []string{}
+	for _, m := range msgs {
+		mm := m.(map[string]any)
+		r := mm["role"].(string)
+		if r == "tool" {
+			r += ":" + mm["tool_call_id"].(string)
+		}
+		roles = append(roles, r)
+	}
+	require.Equal(t, []string{"system", "user", "assistant", "tool:c1", "tool:c2", "user", "assistant", "tool:c3"}, roles)
+	require.Contains(t, msgs[4].(map[string]any)["content"], "中斷")
+}

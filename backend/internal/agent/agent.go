@@ -152,6 +152,7 @@ func (a *Agent) abort(ctx context.Context, convID, status string) {
 }
 
 func (a *Agent) finish(ctx context.Context, s auth.Session, c Conversation, status, notice string) (View, error) {
+	ctx = context.WithoutCancel(ctx)
 	c.Status = status
 	if err := a.convs.Save(ctx, c); err != nil {
 		a.abort(ctx, c.ID, StatusIdle)
@@ -170,7 +171,7 @@ func (a *Agent) run(ctx context.Context, s auth.Session, c Conversation, rollbac
 		if err != nil {
 			c.Messages = c.Messages[:rollbackTo]
 			c.Status = StatusIdle
-			if serr := a.convs.Save(ctx, c); serr != nil {
+			if serr := a.convs.Save(context.WithoutCancel(ctx), c); serr != nil {
 				a.abort(ctx, c.ID, StatusIdle)
 			}
 			return View{}, fmt.Errorf("%w: %w", ErrLLM, err)
