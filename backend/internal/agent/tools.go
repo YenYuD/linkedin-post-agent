@@ -1,0 +1,150 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"time"
+
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/post"
+)
+
+func obj(props map[string]any) map[string]any {
+	required := make([]string, 0, len(props))
+	for k := range props {
+		required = append(required, k)
+	}
+	sort.Strings(required)
+	return map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}
+}
+
+var str = map[string]any{"type": "string"}
+
+var Tools = []ToolDef{
+	{
+		Name:        "create_draft",
+		Description: "把寫好的貼文存成新草稿。content 是完整貼文內容（最多 3000 字），language 是 zh 或 en。",
+		Schema: obj(map[string]any{
+			"content":  map[string]any{"type": "string", "description": "完整貼文內容"},
+			"language": map[string]any{"type": "string", "enum": []string{"zh", "en"}},
+		}),
+	},
+	{
+		Name:        "update_draft",
+		Description: "用新內容取代某篇貼文的內容。只能改草稿或已排程的貼文。",
+		Schema:      obj(map[string]any{"post_id": str, "content": map[string]any{"type": "string", "description": "修改後的完整貼文內容"}}),
+	},
+	{
+		Name:        "list_posts",
+		Description: "列出使用者的貼文。status 用 all 代表全部。",
+		Schema: obj(map[string]any{"status": map[string]any{"type": "string",
+			"enum": []string{"all", "draft", "scheduled", "notifying", "notified", "posted", "failed"}}}),
+	},
+	{
+		Name:        "schedule_post",
+		Description: "排程在指定時間提醒使用者發文（不會自動發出）。publish_at 是 RFC 3339 並帶時區，例如 2026-12-17T09:00:00+08:00。需要使用者同意才會執行。",
+		Schema:      obj(map[string]any{"post_id": str, "publish_at": str}),
+	},
+	{
+		Name:        "unschedule_post",
+		Description: "取消某篇貼文的排程，讓它回到草稿。需要使用者同意才會執行。",
+		Schema:      obj(map[string]any{"post_id": str}),
+	},
+}
+
+func RequiresApproval(name string) bool {
+	return name == "schedule_post" || name == "unschedule_post"
+}
+
+type ToolExecutor struct {
+	posts *post.Repo
+}
+
+func NewToolExecutor(posts *post.Repo) *ToolExecutor {
+	return &ToolExecutor{posts: posts}
+}
+
+var tzSuffix = regexp.MustCompile(`(Z|[+-]\d{2}:\d{2})$`)
+
+// Execute never returns a Go error: failures go back to the model as a tool error
+// it can read and fix.
+func (ex *ToolExecutor) Execute(ctx context.Context, sessionID, name string, input json.RawMessage) (string, bool) {
+	var in struct {
+		PostID    string `json:"post_id"`
+		Content   string `json:"content"`
+		Language  string `json:"language"`
+		Status    string `json:"status"`
+		PublishAt string `json:"publish_at"`
+	}
+	if err := json.Unmarshal(input, &in); err != nil {
+		return "參數不是合法的 JSON：" + err.Error(), true
+	}
+
+	var p post.Post
+	var err error
+	switch name {
+	case "create_draft":
+		p, err = ex.posts.Create(ctx, sessionID, in.Content, in.Language)
+	case "update_draft":
+		p, err = ex.posts.UpdateContent(ctx, sessionID, in.PostID, in.Content)
+	case "list_posts":
+		return ex.list(ctx, sessionID, in.Status)
+	case "schedule_post":
+		if !tzSuffix.MatchString(in.PublishAt) {
+			return "時間要帶時區，例如 2026-12-17T09:00:00+08:00", true
+		}
+		at, perr := time.Parse(time.RFC3339, in.PublishAt)
+		if perr != nil {
+			return "時間格式要是 RFC 3339，例如 2026-12-17T09:00:00+08:00", true
+		}
+		p, err = ex.posts.Schedule(ctx, sessionID, in.PostID, at)
+	case "unschedule_post":
+		p, err = ex.posts.Unschedule(ctx, sessionID, in.PostID)
+	default:
+		return fmt.Sprintf("沒有 %s 這個工具", name), true
+	}
+	if err != nil {
+		return describe(err), true
+	}
+	return string(mustJSON(map[string]any{"post": p})), false
+}
+
+func (ex *ToolExecutor) list(ctx context.Context, sessionID, status string) (string, bool) {
+	filter := post.Status(status)
+	switch status {
+	case "all":
+		filter = ""
+	case "draft", "scheduled", "notifying", "notified", "posted", "failed":
+	default:
+		return "status 只能是 all、draft、scheduled、notifying、notified、posted、failed", true
+	}
+	posts, err := ex.posts.List(ctx, sessionID, filter)
+	if err != nil {
+		return describe(err), true
+	}
+	return string(mustJSON(map[string]any{"posts": posts})), false
+}
+
+func describe(err error) string {
+	switch {
+	case errors.Is(err, post.ErrNotFound):
+		return "找不到這篇貼文，請先用 list_posts 確認 post_id"
+	case errors.Is(err, post.ErrPastTime):
+		return "這個時間已經過去了，請選未來的時間"
+	case errors.Is(err, post.ErrTooLong):
+		return fmt.Sprintf("內容太長，LinkedIn 貼文最多 %d 字", post.MaxContentRunes)
+	case errors.Is(err, post.ErrEmpty):
+		return "內容不能是空的"
+	case errors.Is(err, post.ErrBadLanguage):
+		return "language 只能是 zh 或 en"
+	case errors.Is(err, post.ErrInvalidTransition):
+		return "這篇貼文目前的狀態不能做這個動作，請先用 list_posts 查看狀態"
+	case errors.Is(err, post.ErrConflict):
+		return "這篇貼文剛剛被改過了，請先用 list_posts 查看最新狀態"
+	default:
+		return "系統錯誤，請稍後再試"
+	}
+}

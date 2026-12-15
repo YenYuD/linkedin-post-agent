@@ -79,10 +79,10 @@ func TestOpenAIRequestShape(t *testing.T) {
 
 func TestOpenAIStopReasons(t *testing.T) {
 	cases := map[string]string{
-		`{"choices":[{"message":{"role":"assistant","content":"完成"},"finish_reason":"stop"}]}`:                             StopEndTurn,
-		`{"choices":[{"message":{"role":"assistant","content":"x"},"finish_reason":"length"}]}`:                              StopMaxTokens,
-		`{"choices":[{"message":{"role":"assistant","content":null,"refusal":"不行"},"finish_reason":"stop"}]}`:               StopRefusal,
-		`{"choices":[{"message":{"role":"assistant","content":null},"finish_reason":"content_filter"}]}`:                     StopRefusal,
+		`{"choices":[{"message":{"role":"assistant","content":"完成"},"finish_reason":"stop"}]}`:                StopEndTurn,
+		`{"choices":[{"message":{"role":"assistant","content":"x"},"finish_reason":"length"}]}`:               StopMaxTokens,
+		`{"choices":[{"message":{"role":"assistant","content":null,"refusal":"不行"},"finish_reason":"stop"}]}`: StopRefusal,
+		`{"choices":[{"message":{"role":"assistant","content":null},"finish_reason":"content_filter"}]}`:      StopRefusal,
 	}
 	for resp, want := range cases {
 		c := fakeOpenAI(t, 200, resp, nil, nil)
