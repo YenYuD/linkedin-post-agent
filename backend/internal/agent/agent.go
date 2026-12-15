@@ -76,40 +76,32 @@ func (a *Agent) Decide(ctx context.Context, s auth.Session, actionID string, app
 	if err != nil {
 		return View{}, err
 	}
-	if act.Status != ActionPending {
-		return View{}, ErrAlreadyDecided
-	}
-	acts, err := a.convs.ActionsFor(ctx, act.ConversationID)
-	if err != nil {
-		return View{}, err
-	}
-	othersPending := false
-	for _, o := range acts {
-		if o.ID != act.ID && o.Status == ActionPending {
-			othersPending = true
-		}
-	}
-	// The last decision resumes the turn, so it costs one turn of usage. Check before
-	// recording the decision so a limit error leaves it pending and retryable.
-	if !othersPending {
-		if err := a.use.Consume(ctx, s); err != nil {
-			return View{}, err
-		}
-	}
+	// Approving continues a turn the user already paid for when sending, so decisions
+	// don't consume usage; a guest out of quota can still answer the card.
 	if err := a.convs.DecideAction(ctx, act.ID, approve, reason); err != nil {
 		return View{}, err
 	}
-	if othersPending {
+	// Count what is still pending only after recording this decision, so of two
+	// concurrent last decisions at least one sees zero. Begin lets only one resume.
+	remaining, err := a.pendingInTurn(ctx, s, act.ConversationID)
+	if err != nil {
+		return View{}, err
+	}
+	if remaining > 0 {
 		return a.View(ctx, s, act.ConversationID)
 	}
 
 	ctx, cancel := detach(ctx)
 	defer cancel()
 	c, err := a.convs.Begin(ctx, s.Principal, act.ConversationID, StatusAwaitingApproval)
+	if errors.Is(err, ErrBusy) {
+		// Another request recorded the other last decision and is resuming the turn.
+		return a.View(ctx, s, act.ConversationID)
+	}
 	if err != nil {
 		return View{}, err
 	}
-	acts, err = a.convs.ActionsFor(ctx, c.ID)
+	acts, err := a.convs.ActionsFor(ctx, c.ID)
 	if err != nil {
 		a.abort(ctx, c.ID, StatusAwaitingApproval)
 		return View{}, err
@@ -145,6 +137,33 @@ func (a *Agent) Decide(ctx context.Context, s auth.Session, actionID string, app
 	// Approved tools already ran; if the model call fails, keep their results so the
 	// model sees them next turn.
 	return a.run(ctx, s, c, len(c.Messages))
+}
+
+// pendingInTurn counts undecided actions that belong to the turn waiting for approval.
+// Pending actions left by an earlier failed turn don't count.
+func (a *Agent) pendingInTurn(ctx context.Context, s auth.Session, convID string) (int, error) {
+	c, err := a.convs.Get(ctx, s.Principal, convID)
+	if err != nil {
+		return 0, err
+	}
+	waiting := map[string]bool{}
+	for _, raw := range c.PendingResults {
+		var pr pendingResult
+		if json.Unmarshal(raw, &pr) == nil && pr.Pending {
+			waiting[pr.ToolUseID] = true
+		}
+	}
+	acts, err := a.convs.ActionsFor(ctx, convID)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, o := range acts {
+		if o.Status == ActionPending && waiting[o.ToolUseID] {
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (a *Agent) abort(ctx context.Context, convID, status string) {

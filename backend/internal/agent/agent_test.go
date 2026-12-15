@@ -328,3 +328,70 @@ func TestSendToOtherSessionConversation(t *testing.T) {
 	_, err = e.a.View(e.ctx, auth.Session{ID: "s2", Role: auth.Guest, Principal: "s2"}, e.conv)
 	require.ErrorIs(t, err, ErrNotFound)
 }
+
+func twoScheduleEnv(t *testing.T) (env, []string) {
+	t.Helper()
+	e := newEnv(t, 20)
+	p := e.seedDraft(t)
+	q := e.seedDraft(t)
+	e.llm.steps = []step{
+		{reply: toolReply(
+			ToolUse{ID: "c1", Name: "schedule_post", Input: js(`{"post_id":"` + p.ID + `","publish_at":"2026-12-17T09:00:00+08:00"}`)},
+			ToolUse{ID: "c2", Name: "schedule_post", Input: js(`{"post_id":"` + q.ID + `","publish_at":"2026-12-17T10:00:00+08:00"}`)},
+		)},
+		{reply: textReply("都排好了")},
+	}
+	v, err := e.a.Send(e.ctx, e.guest, e.conv, "兩篇都排")
+	require.NoError(t, err)
+	var ids []string
+	for _, it := range v.Items {
+		if it.Kind == "approval" {
+			ids = append(ids, it.Action.ID)
+		}
+	}
+	require.Len(t, ids, 2)
+	return e, ids
+}
+
+func TestConcurrentLastDecisionsResumeOnce(t *testing.T) {
+	for i := 0; i < 15; i++ {
+		e, ids := twoScheduleEnv(t)
+		var wg sync.WaitGroup
+		for _, id := range ids {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := e.a.Decide(e.ctx, e.guest, id, true, "")
+				require.NoError(t, err)
+			}()
+		}
+		wg.Wait()
+		c, err := e.convs.Get(e.ctx, "s1", e.conv)
+		require.NoError(t, err)
+		require.Equal(t, StatusIdle, c.Status, "iteration %d", i)
+		require.Equal(t, 2, e.llm.calls())
+	}
+}
+
+func TestOrphanPendingActionDoesNotBlockResume(t *testing.T) {
+	e, ids := twoScheduleEnv(t)
+	// An action from a turn whose save failed: pending, but not part of this turn.
+	_, err := e.convs.AddActions(e.ctx, e.conv, []ToolUse{{ID: "old", Name: "schedule_post", Input: js(`{}`)}})
+	require.NoError(t, err)
+	_, err = e.a.Decide(e.ctx, e.guest, ids[0], true, "")
+	require.NoError(t, err)
+	v, err := e.a.Decide(e.ctx, e.guest, ids[1], true, "")
+	require.NoError(t, err)
+	require.Equal(t, StatusIdle, v.Status)
+}
+
+func TestDecideDoesNotChargeUsage(t *testing.T) {
+	e := newEnv(t, 1)
+	p := e.seedDraft(t)
+	e.llm.steps = []step{scheduleStep(p), {reply: textReply("排好了")}}
+	v, err := e.a.Send(e.ctx, e.guest, e.conv, "排明天")
+	require.NoError(t, err)
+	_, err = e.a.Decide(e.ctx, e.guest, pendingAction(t, v), true, "")
+	require.NoError(t, err)
+	require.Equal(t, post.Scheduled, e.onlyPost(t).Status)
+}
