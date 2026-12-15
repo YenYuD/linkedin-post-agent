@@ -9,8 +9,10 @@
 
 題目參考 Meta 的 Muse：agent 不只回答問題，會實際動手做事，而且有影響的動作都要先經過使用者同意。這裡的「事」是 Emily 自己會用到的：把工作上學到的技術寫成 LinkedIn 貼文，排程發出去。
 
+**不會真的發到 LinkedIn。** Emily 不想真的發文，LinkedIn API 也不能存成草稿（官方文件：建立貼文時 `lifecycleState` 只接受 `PUBLISHED`）。所以全站都是「模擬發文」：排程時間到，後端用 `DemoPublisher` 把貼文標記為「已發出」並寫紀錄，不打 LinkedIn。要真的發時，使用者按草稿上的「在 LinkedIn 開啟」，在 LinkedIn 自己的發文框裡決定要不要發。
+
 成功的樣子：
-- 面試官打開公開網址，用訪客身分就能試：跟 agent 聊一個技術主題 → 它寫草稿 → 它提議排程，跳確認卡 → 按同意 → 時間到自動「發出」。
+- 面試官打開公開網址，用訪客身分就能試：點一個預設題目（或自己打）→ agent 寫草稿 → 使用者滿意後，agent 提議排程，跳確認卡 → 按同意 → 時間到自動「模擬發出」。
 - 面試官讀 GitHub 程式碼時，看到紮實的 Go 後端：agent 工具呼叫迴圈、可中斷等待使用者同意、持久化排程、重試、狀態機、測試。
 - README 有架構圖、設計決策說明和一支操作影片。
 
@@ -32,15 +34,14 @@
 
 **反目標（做出來但這樣就算失敗）**
 - 沒經過使用者同意就排程或發文。
-- 訪客能發到 Emily 真正的 LinkedIn。
+- 任何人的內容被真的發到 LinkedIn（除非使用者自己在 LinkedIn 發文框按發布）。
 - 訪客能無上限地燒 Claude 額度。
 - 伺服器重啟後排好的貼文消失，或同一篇被發兩次。
-- LinkedIn 權限沒拿到就整個 demo 不能跑。
 
 ## 3. 限制
 
 - 後端 Go（本機 go 1.27.1），前端 Next.js。
-- LinkedIn 發文需要 `w_member_social` 權限。官方文件說在開發者後台加「Share on LinkedIn」產品即可，第三方說要審核可能數月，未查證。設計上不依賴它。
+- 不申請 LinkedIn 開發者權限，不串 LinkedIn API。
 - Instagram 已排除：每篇必須有圖、需要專業帳號綁粉專。
 
 ## 4. 做法比較
@@ -58,7 +59,7 @@ agent 迴圈的實作方式：
 | SDK 的 Tool Runner | 迴圈由 SDK 跑，不適合「暫停好幾分鐘、跨 HTTP 請求等使用者按同意」 | 不採用 |
 | **自己寫手動迴圈，對話歷史存資料庫** | 可以在需要同意的工具前停下，存檔，等使用者按了再接著跑 | **採用** |
 
-發文端：發文器做成 interface，`LogPublisher`（假的，只寫 log）和 `LinkedInPublisher`（真的）。訪客永遠用 `LogPublisher`。
+發文端：發文器做成 interface，第一版只有 `DemoPublisher`。README 說明「實作一個 LinkedIn 版的 Publisher 就能真的發」，但不實作。
 
 ## 5. 系統架構
 
@@ -74,7 +75,7 @@ flowchart LR
     DB[(SQLite<br/>掛載 volume)]
   end
   CL[Claude API]
-  LI[LinkedIn API]
+  LI[LinkedIn 發文框<br/>使用者自己開啟]
 
   FE -- "/api/* 轉發（同網域 cookie）" --> API
   API --> AG
@@ -82,7 +83,8 @@ flowchart LR
   API --> DB
   AG --> DB
   W --> DB
-  W -- Publisher interface --> LI
+  W -- Publisher interface --> DP[DemoPublisher]
+  FE -. 「在 LinkedIn 開啟」 .-> LI
 ```
 
 - 前端部署在 Vercel，後端部署在 Fly.io，SQLite 檔案放在 Fly volume 上（重啟不會消失）。
@@ -111,7 +113,6 @@ linkedin-post-agent/
 | | 擁有者 | 訪客 |
 |---|---|---|
 | 怎麼進來 | 輸入密碼（環境變數 `OWNER_PASSWORD`） | 登入頁按「以訪客試用」 |
-| 發文器 | 依設定，可用真的 LinkedIn | 永遠 `LogPublisher` |
 | 資料 | 自己的 | 每個訪客 session 各自隔離，24 小時後刪除 |
 | Claude 呼叫上限 | 不限 | 每個 session 每天 20 次 agent 回合 |
 
@@ -166,7 +167,7 @@ stateDiagram-v2
   - 成功：`published`，寫 `external_id`、`published_at`。
   - 可重試的錯誤（網路、5xx、429）：`attempts + 1`，用指數退避算 `next_attempt_at`（例如 30 秒、2 分、8 分），狀態回 `scheduled`。最多 3 次。
   - 不可重試的錯誤（4xx、token 失效）或次數用完：`failed`，寫 `last_error`。
-- 啟動時復原：`publishing` 且 `claimed_at` 超過 2 分鐘的，改成 `failed`，錯誤訊息寫「發文過程中斷，請確認 LinkedIn 上是否已發出後再手動重試」。**不自動重發**，避免重複。
+- 啟動時復原：`publishing` 且 `claimed_at` 超過 2 分鐘的，改成 `failed`，錯誤訊息寫「發文過程中斷，請手動重試」。（DemoPublisher 不會真的重複發，但規則照真實情境設計，面試時可以講。）**不自動重發**，避免重複。
 - 時間來源用可注入的 clock，測試才能控制時間。
 
 ```go
@@ -269,10 +270,13 @@ sequenceDiagram
 ## 12. 前端（Next.js）
 
 - App Router＋TypeScript＋Tailwind。資料抓取用 TanStack Query。
-- **`/login`**：密碼輸入框，下方「以訪客試用」按鈕，說明訪客模式不會真的發到 LinkedIn。
+- **`/login`**：密碼輸入框，下方「以訪客試用」按鈕，說明本站只做模擬發文，不會真的發到 LinkedIn。
 - **`/`（主畫面）**：桌面版左邊聊天、右邊貼文列表；手機版用分頁切換。
+  - 預設題目：新對話時，聊天框上方顯示 4 個題目按鈕，點了直接送出。題目取自 Emily 實際做過的事，例如「React Native 升級新架構踩到的坑」「deeplink 解碼卡頓怎麼修」「用 Go 寫排程怎麼避免重複發文」「怎麼用 MSW 在 App 裡做 API mock」。題目清單放在前端設定檔，方便改。
   - 聊天區：訊息氣泡、「思考中」狀態、確認卡（貼文預覽、發文時間、同意／拒絕按鈕，拒絕可填理由）、草稿卡（點了右邊列表對應的貼文會亮起來）。
   - 貼文列表：依狀態分組，每筆顯示狀態標籤、時間、內容前兩行。點開可以編輯、排程、取消、重試、刪除。
+  - 每篇貼文（任何狀態）都有「在 LinkedIn 開啟」按鈕：開新分頁到 LinkedIn 發文框並預先填好內容。預計用 `https://www.linkedin.com/feed/?shareActive=true&text=<URL 編碼內容>`，**這不是官方文件記載的網址，實作第一天要先實測**；不能用就改成「複製內容」並開 `https://www.linkedin.com/feed/`，畫面提示「內容已複製，貼上即可」。
+  - 頂部標示「模擬發文：排程時間到只會記錄，不會真的發到 LinkedIn」。
   - 頂部顯示目前身分與訪客剩餘額度。
 - 貼文列表每 10 秒自動更新一次，才看得到 worker 把狀態改成已發出。
 
@@ -293,7 +297,7 @@ GitHub Actions：push 和 PR 時跑 `go vet`、`go test`、前端 `lint` 和 `bu
 
 ## 14. 部署
 
-- 後端：Dockerfile 多階段建置，Fly.io 一台機器，掛 volume 存 SQLite。環境變數：`ANTHROPIC_API_KEY`、`OWNER_PASSWORD`、`SESSION_SECRET`、`DATABASE_PATH`、`PUBLISHER`（log / linkedin）、`GLOBAL_DAILY_LIMIT`。
+- 後端：Dockerfile 多階段建置，Fly.io 一台機器，掛 volume 存 SQLite。環境變數：`ANTHROPIC_API_KEY`、`OWNER_PASSWORD`、`SESSION_SECRET`、`DATABASE_PATH`、`GLOBAL_DAILY_LIMIT`。
 - 前端：Vercel，環境變數 `BACKEND_URL` 給 rewrites 用。
 - Emily 需要自己做的：建 Fly.io 和 Vercel 帳號（或用既有的）、填入密鑰、Anthropic Console 設花費上限。
 
@@ -309,7 +313,7 @@ GitHub Actions：push 和 PR 時跑 `go vet`、`go test`、前端 `lint` 和 `bu
 | 日期 | 內容 |
 |---|---|
 | 12/15（一） | repo、Go 骨架、SQLite schema、狀態機＋測試 |
-| 12/16（二） | 排程 worker、Publisher interface、LogPublisher＋測試 |
+| 12/16（二） | 排程 worker、Publisher interface、DemoPublisher＋測試 |
 | 12/17（三） | agent 迴圈、工具、確認流程＋測試 |
 | 12/18（四） | HTTP API、身分與額度；Next.js 登入頁與主畫面 |
 | 12/19（五） | 前端收尾、部署 Fly.io＋Vercel、CI |
@@ -319,11 +323,11 @@ GitHub Actions：push 和 PR 時跑 `go vet`、`go test`、前端 `lint` 和 `bu
 
 1. **配圖卡片：** Emily 在 Claude Design 設計一張卡片、匯出 HTML，放進 Go 的 `html/template`。發文時填入標題、重點或程式碼，用 headless Chrome（`chromedp`）截成 PNG 當配圖。
 2. **聊天回覆串流：** 用 SSE 逐字顯示。
-3. **真的接 LinkedIn：** 權限下來後實作 `LinkedInPublisher`，含 OAuth 授權與 token 更新。API 細節實作時再查官方文件。
 
 ## 18. 我替 Emily 做的決定（可推翻）
 
 - 貼文語言：預設中文，可以寫英文。（Emily 還沒回答這題。）
+- 預設題目的確切文字（Emily 可以改成她想展示的主題）。
 - 模型用 `claude-opus-5-5`、effort `low`。想更省可以換 `claude-sonnet-5-5`。
 - 部署平台：Fly.io（後端）＋Vercel（前端）。
 - 訪客額度數字：每 session 每天 20 回合、全站每天 300 回合。
