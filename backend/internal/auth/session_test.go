@@ -104,8 +104,11 @@ func TestClientIP(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
 	r.RemoteAddr = "10.0.0.1:1234"
 	require.Equal(t, "10.0.0.1", ClientIP(r))
-	r.Header.Set("X-Forwarded-For", "1.2.3.4, 10.0.0.2")
-	require.Equal(t, "1.2.3.4", ClientIP(r))
+	// The client controls everything left of the entry our proxy appended.
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, 5.6.7.8")
+	require.Equal(t, "5.6.7.8", ClientIP(r))
+	r.Header.Set("X-Forwarded-For", "9.9.9.9")
+	require.Equal(t, "9.9.9.9", ClientIP(r))
 }
 
 func TestOwnerSessionsShareStablePrincipal(t *testing.T) {
