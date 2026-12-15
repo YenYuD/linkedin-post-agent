@@ -226,3 +226,14 @@ func (cs *Conversations) ActionsFor(ctx context.Context, convID string) ([]Actio
 	}
 	return out, rows.Err()
 }
+
+// ResetRunning frees conversations left running by a crash or restart. Call it on
+// startup, before serving requests.
+func (cs *Conversations) ResetRunning(ctx context.Context) (int, error) {
+	res, err := cs.db.ExecContext(ctx, `UPDATE conversations SET status = 'idle', updated_at = $1 WHERE status = 'running'`, cs.now())
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}

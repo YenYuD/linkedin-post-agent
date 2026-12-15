@@ -133,3 +133,18 @@ func TestSystemIncludesTaipeiTime(t *testing.T) {
 	s := System(time.Date(2026, 12, 16, 15, 30, 0, 0, time.UTC))
 	require.Contains(t, s, "現在時間：2026-12-16 23:30（星期三，台灣時間）")
 }
+
+func TestResetRunning(t *testing.T) {
+	cs, _ := newConvs(t)
+	ctx := context.Background()
+	c, err := cs.Create(ctx, "s1")
+	require.NoError(t, err)
+	_, err = cs.Begin(ctx, "s1", c.ID, StatusIdle)
+	require.NoError(t, err)
+	n, err := cs.ResetRunning(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	got, err := cs.Get(ctx, "s1", c.ID)
+	require.NoError(t, err)
+	require.Equal(t, StatusIdle, got.Status)
+}
