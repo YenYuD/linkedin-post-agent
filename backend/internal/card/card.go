@@ -17,7 +17,7 @@ const (
 	MinPoints     = 2
 	MaxPoints     = 3
 	MaxCodeLines  = 8
-	MaxCodeRunes  = 50
+	MaxCodeRunes  = 70
 	MaxTagRunes   = 24
 )
 

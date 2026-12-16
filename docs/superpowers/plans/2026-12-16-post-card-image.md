@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - 沿用主計畫的 Global Constraints（`docs/superpowers/plans/2026-12-16-linkedin-post-agent.md`）。LLM 已改為 OpenAI，工具 schema 是 `strict: true`：所有屬性都要列在 required，選填的值用空字串表示。
-- 卡片限制（以 rune 計）：標題 1～30 字（不含換行），最多一個 `\n`；重點 2～3 條，每條 1～25 字；程式碼最多 8 行、每行 50 字；標籤 1～24 字。
+- 卡片限制（以 rune 計）：標題 1～30 字（不含換行），最多一個 `\n`；重點 2～3 條，每條 1～25 字；程式碼最多 8 行、每行 70 字；標籤 1～24 字。
 - 圖片 1200 × 1200 PNG。同時最多 2 張截圖，每張 20 秒上限。
 - 簽章網址 7 天有效，金鑰用 `SESSION_SECRET`。
 - 模板來源：`~/Downloads/linkedin-card-with-code.html`（Emily 在 Claude Design 做的），只把示範文字換成模板變數，不改樣式。
@@ -55,7 +55,7 @@ func VerifySig(secret []byte, postID, exp, sig string, now time.Time) bool
 ```
 
 - [ ] **Step 1: 寫失敗的測試**（`card_test.go`）
-  - `TestValidate`：表格測試。合法：標題 30 字、含一個換行；2 條與 3 條重點；程式碼空字串；8 行×50 字程式碼。不合法（`errors.Is(err, ErrInvalid)`）：空標題、31 字標題、兩個換行、1 條重點、4 條重點、26 字重點、空重點、9 行程式碼、51 字的一行、空標籤、25 字標籤。
+  - `TestValidate`：表格測試。合法：標題 30 字、含一個換行；2 條與 3 條重點；程式碼空字串；8 行×70 字程式碼。不合法（`errors.Is(err, ErrInvalid)`）：空標題、31 字標題、兩個換行、1 條重點、4 條重點、26 字重點、空重點、9 行程式碼、71 字的一行、空標籤、25 字標籤。
   - `TestHTMLEscapesFields`：標題 `<script>alert(1)</script> & "x"`、重點含 `😀`，輸出包含 `&lt;script&gt;`、`&amp;`，不含 `<script>alert`。
   - `TestHTMLTitleLineBreak`：標題 `第一行\n第二行` → 輸出含 `第一行<br>第二行`。
   - `TestHTMLHidesCodeWhenEmpty`：`Code: ""` → 輸出不含 `class="code"`。

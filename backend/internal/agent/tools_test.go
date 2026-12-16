@@ -43,12 +43,28 @@ func TestCreateDraftWithCard(t *testing.T) {
 	require.Equal(t, "Backend · Go", got.Card.Tag)
 }
 
-func TestCreateDraftInvalidCardIsToolError(t *testing.T) {
-	ex, _ := newExecutor(t)
-	res, isErr := ex.Execute(context.Background(), "s1", "create_draft", js(`{"content":"x","language":"zh",`+
+func TestInvalidCardStillSavesDraft(t *testing.T) {
+	ex, repo := newExecutor(t)
+	ctx := context.Background()
+	res, isErr := ex.Execute(ctx, "s1", "create_draft", js(`{"content":"x","language":"zh",`+
 		`"card":{"title":"t","points":["1","2","3","4"],"code":"","tag":"Go"}}`))
-	require.True(t, isErr)
+	require.False(t, isErr, res)
 	require.Contains(t, res, "重點要 2～3 條")
+	require.Contains(t, res, "update_draft")
+	var out struct{ Post post.Post }
+	require.NoError(t, json.Unmarshal([]byte(res), &out))
+	got, err := repo.Get(ctx, "s1", out.Post.ID)
+	require.NoError(t, err)
+	require.Equal(t, "x", got.Content)
+	require.Nil(t, got.Card)
+
+	res, isErr = ex.Execute(ctx, "s1", "update_draft", js(`{"post_id":"`+got.ID+`","content":"v2",`+
+		`"card":{"title":"","points":["1","2"],"code":"","tag":"Go"}}`))
+	require.False(t, isErr, res)
+	require.Contains(t, res, "標題要")
+	got, err = repo.Get(ctx, "s1", got.ID)
+	require.NoError(t, err)
+	require.Equal(t, "v2", got.Content)
 }
 
 func TestToolSchemasStrict(t *testing.T) {

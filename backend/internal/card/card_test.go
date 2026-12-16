@@ -26,7 +26,7 @@ func TestValidate(t *testing.T) {
 		func(c *Card) { c.Title = r("字", 30) },
 		func(c *Card) { c.Title = r("字", 15) + "\n" + r("字", 15) },
 		func(c *Card) { c.Points = []string{"一", "二", "三"} },
-		func(c *Card) { c.Code = strings.TrimSuffix(r(r("x", 50)+"\n", 8), "\n") },
+		func(c *Card) { c.Code = strings.TrimSuffix(r(r("x", 70)+"\n", 8), "\n") },
 		func(c *Card) { c.Points = []string{r("字", 25), "二"} },
 	}
 	for i, f := range ok {
@@ -43,7 +43,7 @@ func TestValidate(t *testing.T) {
 		func(c *Card) { c.Points = []string{r("字", 26), "二"} },
 		func(c *Card) { c.Points = []string{"", "二"} },
 		func(c *Card) { c.Code = strings.TrimSuffix(r("x\n", 9), "\n") },
-		func(c *Card) { c.Code = r("x", 51) },
+		func(c *Card) { c.Code = r("x", 71) },
 		func(c *Card) { c.Tag = "" },
 		func(c *Card) { c.Tag = r("字", 25) },
 	}

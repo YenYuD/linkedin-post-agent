@@ -31,7 +31,7 @@ var cardSchema = func() map[string]any {
 		"points": map[string]any{"type": "array", "items": str,
 			"description": "2～3 條重點，每條最多 25 字，短句、不要句號"},
 		"code": map[string]any{"type": "string",
-			"description": "一小段最能代表主題的程式碼，最多 8 行、每行 50 字元；沒有適合的就給空字串"},
+			"description": "一小段最能代表主題的程式碼，最多 8 行、每行 70 字元；沒有適合的就給空字串"},
 		"tag": map[string]any{"type": "string", "description": "技術領域標籤，最多 24 字，例如 Backend · Go、Frontend · React"},
 	})
 	c["description"] = "配圖卡片的內容，會排進 1200×1200 的圖片"
@@ -103,11 +103,21 @@ func (ex *ToolExecutor) Execute(ctx context.Context, sessionID, name string, inp
 
 	var p post.Post
 	var err error
+	cardErr := ""
 	switch name {
 	case "create_draft":
 		p, err = ex.posts.Create(ctx, sessionID, in.Content, in.Language, in.Card)
+		if errors.Is(err, post.ErrBadCard) {
+			// A bad card must not cost the user their draft: save it without one.
+			cardErr = describe(err)
+			p, err = ex.posts.Create(ctx, sessionID, in.Content, in.Language, nil)
+		}
 	case "update_draft":
 		p, err = ex.posts.UpdateContent(ctx, sessionID, in.PostID, in.Content, in.Card)
+		if errors.Is(err, post.ErrBadCard) {
+			cardErr = describe(err)
+			p, err = ex.posts.UpdateContent(ctx, sessionID, in.PostID, in.Content, nil)
+		}
 	case "list_posts":
 		return ex.list(ctx, sessionID, in.Status)
 	case "schedule_post":
@@ -126,6 +136,10 @@ func (ex *ToolExecutor) Execute(ctx context.Context, sessionID, name string, inp
 	}
 	if err != nil {
 		return describe(err), true
+	}
+	if cardErr != "" {
+		return string(mustJSON(map[string]any{"post": p,
+			"card_error": "貼文已存好，但" + cardErr + "。請用 update_draft 帶修正後的 card 再存一次"})), false
 	}
 	return string(mustJSON(map[string]any{"post": p})), false
 }
