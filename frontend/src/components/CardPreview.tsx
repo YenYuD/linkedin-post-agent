@@ -29,7 +29,6 @@ export default function CardPreview({ postId, version }: { postId: string; versi
         >
           下載配圖
         </a>
-        <span className="text-xs text-slate-500">LinkedIn 發文時記得自己把圖片加進去</span>
       </div>
     </div>
   )
