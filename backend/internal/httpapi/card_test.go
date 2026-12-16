@@ -133,3 +133,30 @@ func TestSignedCardURL(t *testing.T) {
 	ts.clk.Advance(2 * time.Hour)
 	bad(u.Path, q)
 }
+
+func TestCardCachedUntilPostChanges(t *testing.T) {
+	ts := newServer(t)
+	c := ts.client(t)
+	c.guest()
+	id := draftWithCard(t, ts, c, true)
+	for range 3 {
+		resp, _ := c.raw("/api/posts/" + id + "/card")
+		require.Equal(t, 200, resp.StatusCode)
+	}
+	require.Len(t, ts.cards.got, 1)
+
+	ts.clk.Advance(time.Minute)
+	c.ok("PATCH", "/api/posts/"+id, map[string]string{"content": "改過"})
+	resp, _ := c.raw("/api/posts/" + id + "/card")
+	require.Equal(t, 200, resp.StatusCode)
+	require.Len(t, ts.cards.got, 2)
+
+	ts.cards.err = card.ErrUnavailable
+	ts.clk.Advance(time.Minute)
+	c.ok("PATCH", "/api/posts/"+id, map[string]string{"content": "再改"})
+	resp, _ = c.raw("/api/posts/" + id + "/card")
+	require.Equal(t, 503, resp.StatusCode)
+	ts.cards.err = nil
+	resp, _ = c.raw("/api/posts/" + id + "/card")
+	require.Equal(t, 200, resp.StatusCode, "failures are not cached")
+}

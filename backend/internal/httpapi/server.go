@@ -37,7 +37,10 @@ type CardRenderer interface {
 	Render(ctx context.Context, c card.Card) ([]byte, error)
 }
 
-type server struct{ Deps }
+type server struct {
+	Deps
+	cardCache *cardCache
+}
 
 func New(d Deps) http.Handler {
 	if d.Log == nil {
@@ -46,7 +49,7 @@ func New(d Deps) http.Handler {
 	if d.Clock == nil {
 		d.Clock = clock.Real{}
 	}
-	s := &server{d}
+	s := &server{Deps: d, cardCache: newCardCache(64)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/auth/login", s.login)
 	mux.HandleFunc("POST /api/auth/guest", s.guest)
