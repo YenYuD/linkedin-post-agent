@@ -15,8 +15,13 @@ COPY backend/ ./
 COPY --from=web /web-dist/ ./internal/web/dist/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /server ./cmd/server
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends chromium fonts-noto-cjk fonts-jetbrains-mono ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --uid 10001 app
+ENV CHROME_PATH=/usr/bin/chromium
 COPY --from=build /server /server
 EXPOSE 8080
-USER nonroot:nonroot
+USER app
 ENTRYPOINT ["/server"]
