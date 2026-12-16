@@ -13,6 +13,7 @@ An AI agent that turns what you learned at work into LinkedIn posts, asks for yo
 - **聊天寫貼文**：說出主題，agent 寫好草稿並存起來；說「改短一點」就修改同一篇。也可以直接點預設題目開始。
 - **有影響的動作先問你**：排程和取消排程都會跳出確認卡，按「同意」才執行。按「拒絕」可以附理由，agent 會照理由調整。
 - **提醒發文，不自動發文**：時間到了，擁有者會收到 email，訪客會在畫面上收到通知。按「在 LinkedIn 開啟」，發文框已經填好內容。
+- **配圖卡片**：AI 寫草稿時一併整理出標題、重點、程式碼和標籤，伺服器排成一張 1200 × 1200 的圖。貼文視窗可以預覽和下載，擁有者的提醒信裡也有下載連結。
 - **貼文管理**：右側列表依狀態分組（已提醒、已排程、草稿、失敗、已發出），可以直接改內容、改時間、取消、重試、標記已發出。
 - **訪客試用**：不用註冊，每人每天 20 次，全站每天 300 次；訪客資料 24 小時後自動刪除。
 
@@ -121,6 +122,10 @@ stateDiagram-v2
 
 **為什麼提醒發文，而不是自動發文。** LinkedIn API 不能建立草稿，只能直接發布；我也不想讓程式替我發文。所以時間到只寄提醒，信裡和畫面上的按鈕會開啟 `linkedin.com/feed/?shareActive=true&text=...`，內容已經填好，最後一步由人按。這也是 Buffer 這類工具在不能自動發文的平台上用的做法。
 
+**配圖為什麼在伺服器截圖。** 模板是設計工具匯出的 HTML，用 Go 的 `html/template` 填入內容（所有欄位都會跳脫），再用 headless Chrome（`chromedp`）截成 PNG。這樣圖跟設計稿完全一致，信裡的連結也能用；代價是執行環境要裝 Chromium 和中文字型。Chrome 只啟動一次，同時最多截 2 張、每張 20 秒上限；截圖失敗只影響預覽，不影響提醒。
+
+**信裡為什麼給簽章連結，不直接附圖片。** 每次截圖的位元組不保證一樣，重試寄信時 Resend 會因為同一個 idempotency key 內容不同而拒絕。所以信裡放一個用 HMAC 簽章、7 天有效的下載連結，到期時間由排程時間推算，重試時信件內容完全相同。
+
 **為什麼前後端包成一個執行檔。** React build 出來的檔案用 Go 的 `embed` 包進去，同一個程序提供網頁和 `/api/*`。只有一個網域，cookie 是第一方的，不用處理 CORS；部署只有一個服務加一個資料庫。
 
 **訪客防濫用。**
@@ -171,6 +176,7 @@ npm run dev   # http://localhost:5173
 | `MAIL_FROM` | | 預設 `onboarding@resend.dev` |
 | `APP_BASE_URL` | | 信裡回到 app 的連結 |
 | `COOKIE_SECURE` | | 本機 http 要設 `false` |
+| `CHROME_PATH` | | 截配圖用的 Chrome；沒設就自動找本機的 Chrome |
 | `GUEST_DAILY_LIMIT`、`GLOBAL_DAILY_LIMIT` | | 預設 20、300 |
 
 ## 測試
@@ -192,6 +198,7 @@ backend/
     post/              貼文狀態機與 repository
     scheduler/         到期提醒 worker
     notify/            Resend email、LinkedIn 預填網址
+    card/              配圖卡片模板、headless Chrome 截圖、簽章連結
     auth/ usage/       session、登入限速、每日額度
     httpapi/           HTTP handler
     store/             schema 與測試用資料庫
