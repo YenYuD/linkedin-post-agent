@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { STATUS_LABEL, STATUS_ORDER, STATUS_STYLE } from '../lib/status'
 import { formatTaipei } from '../lib/time'
 import type { Post } from '../lib/types'
@@ -54,7 +54,10 @@ export default function PostsPanel({ posts, loading, highlightId, onOpen }: Prop
                       {p.publish_at ? formatTaipei(p.publish_at) : formatTaipei(p.updated_at)}
                     </span>
                   </div>
-                  <p className="mt-2 text-sm text-slate-700 line-clamp-2 whitespace-pre-line">{p.content}</p>
+                  <div className="mt-2 flex items-start gap-3">
+                    <p className="min-w-0 flex-1 text-sm text-slate-700 line-clamp-3 whitespace-pre-line">{p.content}</p>
+                    {p.card && <CardThumb key={p.updated_at} postId={p.id} version={p.updated_at} />}
+                  </div>
                   {p.status === 'failed' && p.last_error && <p className="mt-1 text-xs text-red-600 line-clamp-1">{p.last_error}</p>}
                   <div className="mt-2">
                     <LinkedInButton content={p.content} small />
@@ -66,5 +69,19 @@ export default function PostsPanel({ posts, loading, highlightId, onOpen }: Prop
         )
       })}
     </div>
+  )
+}
+
+function CardThumb({ postId, version }: { postId: string; version: string }) {
+  const [failed, setFailed] = useState(false)
+  if (failed) return null
+  return (
+    <img
+      src={`/api/posts/${encodeURIComponent(postId)}/card?v=${encodeURIComponent(version)}`}
+      alt="配圖"
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className="h-20 w-20 flex-none rounded-md border border-slate-200 bg-slate-100 object-cover"
+    />
   )
 }
