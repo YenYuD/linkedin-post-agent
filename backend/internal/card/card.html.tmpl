@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>LinkedIn 貼文配圖</title>
+<style>
+/* 雜誌風，固定 1200 × 1200，不做 RWD。換主色只要改 --accent。 */
+:root {
+  --accent: #C73E1D;
+  --bg: #F5F1EA;
+  --panel: #ECE6DA;
+  --line: #cdc6b9;
+  --ink: #111111;
+  --text: #222222;
+  --sans: "Noto Sans TC", sans-serif;
+  --mono: "JetBrains Mono", monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1200px; height: 1200px; overflow: hidden; background: var(--bg); }
+body { font-family: var(--sans); color: var(--ink); -webkit-font-smoothing: antialiased; }
+
+/* ── 預設＝沒有程式碼：標題在上、重點沉到下方，中間留白 ── */
+.card {
+  position: relative; width: 1200px; height: 1200px; padding: 72px 80px 72px 92px;
+  display: flex; flex-direction: column; gap: 40px;
+  background: var(--bg); overflow: hidden;
+}
+/* 左側 12px 主色直線 */
+.card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 12px; background: var(--accent); }
+
+.eyebrow { flex: none; font-family: var(--mono); font-size: 22px; line-height: 32px; color: var(--accent); letter-spacing: 0.16em; }
+
+.title {
+  flex: none; font-size: 80px; line-height: 1.2; font-weight: 900; color: var(--ink);
+  text-wrap: balance; overflow-wrap: anywhere; line-break: strict;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
+
+.points { flex: none; list-style: none; counter-reset: p; display: flex; flex-direction: column; margin-top: auto; margin-bottom: 32px; }
+.points li {
+  counter-increment: p; display: flex; gap: 32px; align-items: baseline;
+  padding: 30px 0; border-top: 1px solid var(--line);
+  font-size: 36px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere;
+}
+.points li:last-child { border-bottom: 1px solid var(--line); }
+.points li::before {
+  content: counter(p, decimal-leading-zero);
+  flex: none; width: 52px; font-family: var(--mono); font-size: 26px; color: var(--accent);
+}
+
+.code { flex: none; padding: 24px 32px; background: var(--panel); overflow: hidden; }
+.code pre { font-family: var(--mono); font-size: 22px; line-height: 1.5; color: var(--text); white-space: pre; tab-size: 2; overflow: hidden; }
+.code code { font: inherit; }
+
+/* 沒有程式碼：<code> 留空（或整個 <section class="code"> 刪掉）就會隱藏 */
+.code:has(code:empty) { display: none; }
+
+.footer { flex: none; height: 48px; display: flex; align-items: center; justify-content: flex-end; }
+.tag { font-family: var(--mono); font-size: 20px; color: var(--accent); letter-spacing: 0.04em; white-space: nowrap; }
+
+/* ── 有程式碼：間距收緊、重點緊接標題，留白落在署名上方 ── */
+.card:has(code:not(:empty)) { padding-top: 64px; padding-bottom: 64px; gap: 32px; }
+.card:has(code:not(:empty)) .points { margin: 0; }
+.card:has(code:not(:empty)) .points li { gap: 24px; padding: 14px 0; font-size: 30px; }
+.card:has(code:not(:empty)) .points li::before { width: 44px; font-size: 22px; }
+.card:has(code:not(:empty)) .footer { margin-top: auto; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="eyebrow">學習筆記</div>
+  <h1 class="title">{{range $i, $l := .TitleLines}}{{if $i}}<br>{{end}}{{$l}}{{end}}</h1>
+  <ul class="points">
+    {{- range .Points}}
+    <li>{{.}}</li>
+    {{- end}}
+  </ul>
+  {{- if .Code}}
+  <section class="code">
+    <pre><code>{{.Code}}</code></pre>
+  </section>
+  {{- end}}
+  <div class="footer">
+    <div class="tag">{{.Tag}}</div>
+  </div>
+</div>
+</body>
+</html>
