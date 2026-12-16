@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ConversationView, Item } from '../lib/types'
+import type { ConversationView, Item, Post } from '../lib/types'
 import ApprovalCard from './ApprovalCard'
+import DraftBlock from './DraftBlock'
 import PresetTopics from './PresetTopics'
 
 interface Props {
@@ -12,17 +13,26 @@ interface Props {
   onApprove: (actionId: string) => void
   onReject: (actionId: string, reason: string) => void
   onFocusPost: (postId: string) => void
+  posts: Post[] | undefined
+  onOpenPost: (post: Post) => void
 }
 
-export default function Chat({ view, pendingText, busy, error, onSend, onApprove, onReject, onFocusPost }: Props) {
+const DRAFT_TOOLS = new Set(['create_draft', 'update_draft'])
+
+export default function Chat({ view, pendingText, busy, error, onSend, onApprove, onReject, onFocusPost, posts, onOpenPost }: Props) {
   const [text, setText] = useState('')
   const bottom = useRef<HTMLDivElement>(null)
   const items: Item[] = view?.items ?? []
   const awaiting = view?.status === 'awaiting_approval'
+  // Only the latest create/update of each post shows the full draft; earlier ones stay one line.
+  const latestDraftItem = new Map<string, number>()
+  items.forEach((it, i) => {
+    if (it.kind === 'tool' && it.post_id && it.tool && DRAFT_TOOLS.has(it.tool)) latestDraftItem.set(it.post_id, i)
+  })
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [items.length, pendingText, busy, error, view?.notice])
+  }, [items.length, pendingText, busy, error, view?.notice, posts?.length])
 
   const submit = () => {
     const t = text.trim()
@@ -37,7 +47,14 @@ export default function Chat({ view, pendingText, busy, error, onSend, onApprove
         {items.length === 0 && !pendingText ? (
           <PresetTopics onPick={onSend} disabled={busy || !view} />
         ) : (
-          items.map((it, i) => <ChatItem key={i} item={it} busy={busy} onApprove={onApprove} onReject={onReject} onFocusPost={onFocusPost} />)
+          items.map((it, i) => {
+            const post = it.post_id && latestDraftItem.get(it.post_id) === i ? posts?.find((p) => p.id === it.post_id) : undefined
+            return post ? (
+              <DraftBlock key={`${i}-${post.updated_at}`} post={post} onOpen={() => onOpenPost(post)} />
+            ) : (
+              <ChatItem key={i} item={it} busy={busy} onApprove={onApprove} onReject={onReject} onFocusPost={onFocusPost} />
+            )
+          })
         )}
         {pendingText && (
           <div className="flex justify-end">

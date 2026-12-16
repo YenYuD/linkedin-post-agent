@@ -180,6 +180,8 @@ export default function MainPage() {
             onApprove={(id) => decide.mutate({ id, ok: true })}
             onReject={(id, reason) => decide.mutate({ id, ok: false, reason })}
             onFocusPost={focusPost}
+            posts={postsQ.data}
+            onOpenPost={setEditing}
           />
         </div>
         <aside className={`${tab === 'posts' ? 'block' : 'hidden'} lg:block w-full lg:w-[26rem] shrink-0 border-l border-slate-200 bg-slate-50`}>
