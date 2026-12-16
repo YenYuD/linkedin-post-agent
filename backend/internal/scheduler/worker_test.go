@@ -60,7 +60,7 @@ func setup(t *testing.T, errs ...error) fixture {
 
 func (f fixture) schedule(t *testing.T, at time.Time) post.Post {
 	t.Helper()
-	p, err := f.repo.Create(f.ctx, "s1", "hello", "zh")
+	p, err := f.repo.Create(f.ctx, "s1", "hello", "zh", nil)
 	require.NoError(t, err)
 	p, err = f.repo.Schedule(f.ctx, "s1", p.ID, at)
 	require.NoError(t, err)

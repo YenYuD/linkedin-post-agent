@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS posts (
   created_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL
 );
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS card JSONB;
 CREATE INDEX IF NOT EXISTS posts_due ON posts(status, publish_at);
 CREATE INDEX IF NOT EXISTS posts_session ON posts(session_id, updated_at);
 

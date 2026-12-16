@@ -3,12 +3,14 @@ package post
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/card"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/clock"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/id"
 )
@@ -27,6 +29,7 @@ var (
 	ErrEmpty       = errors.New("content is empty")
 	ErrBadLanguage = errors.New("language must be zh or en")
 	ErrConflict    = errors.New("post was changed concurrently")
+	ErrBadCard     = errors.New("bad card")
 )
 
 type Post struct {
@@ -44,10 +47,11 @@ type Post struct {
 	PostedAt      *time.Time `json:"posted_at"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
+	Card          *card.Card `json:"card"`
 }
 
 const columns = `id, session_id, content, language, status, publish_at, attempts, next_attempt_at,
-	claimed_at, last_error, notified_at, posted_at, created_at, updated_at`
+	claimed_at, last_error, notified_at, posted_at, created_at, updated_at, card`
 
 type Repo struct {
 	db  *sql.DB
@@ -67,10 +71,17 @@ type scanner interface{ Scan(dest ...any) error }
 func scanPost(s scanner) (Post, error) {
 	var p Post
 	var status string
+	var cardJSON []byte
 	err := s.Scan(&p.ID, &p.SessionID, &p.Content, &p.Language, &status, &p.PublishAt, &p.Attempts,
-		&p.NextAttemptAt, &p.ClaimedAt, &p.LastError, &p.NotifiedAt, &p.PostedAt, &p.CreatedAt, &p.UpdatedAt)
+		&p.NextAttemptAt, &p.ClaimedAt, &p.LastError, &p.NotifiedAt, &p.PostedAt, &p.CreatedAt, &p.UpdatedAt, &cardJSON)
 	if err != nil {
 		return Post{}, err
+	}
+	if cardJSON != nil {
+		p.Card = &card.Card{}
+		if err := json.Unmarshal(cardJSON, p.Card); err != nil {
+			return Post{}, err
+		}
 	}
 	p.Status = Status(status)
 	for _, t := range []*time.Time{p.PublishAt, p.NextAttemptAt, p.ClaimedAt, p.NotifiedAt, p.PostedAt, &p.CreatedAt, &p.UpdatedAt} {
@@ -91,22 +102,47 @@ func validateContent(content string) error {
 	return nil
 }
 
-func (r *Repo) Create(ctx context.Context, sessionID, content, language string) (Post, error) {
+// cardValue validates c and encodes it for the card column; nil stays NULL.
+func cardValue(c *card.Card) (any, error) {
+	if c == nil {
+		return nil, nil
+	}
+	if err := c.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrBadCard, err)
+	}
+	b, err := json.Marshal(c)
+	return string(b), err
+}
+
+func (r *Repo) Create(ctx context.Context, sessionID, content, language string, c *card.Card) (Post, error) {
 	if err := validateContent(content); err != nil {
+		return Post{}, err
+	}
+	cv, err := cardValue(c)
+	if err != nil {
 		return Post{}, err
 	}
 	if language != "zh" && language != "en" {
 		return Post{}, ErrBadLanguage
 	}
 	now := r.now()
-	row := r.db.QueryRowContext(ctx, `INSERT INTO posts (id, session_id, content, language, status, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING `+columns,
-		id.New(), sessionID, content, language, string(Draft), now)
+	row := r.db.QueryRowContext(ctx, `INSERT INTO posts (id, session_id, content, language, status, created_at, updated_at, card)
+		VALUES ($1, $2, $3, $4, $5, $6, $6, $7::jsonb) RETURNING `+columns,
+		id.New(), sessionID, content, language, string(Draft), now, cv)
 	return scanPost(row)
 }
 
 func (r *Repo) Get(ctx context.Context, sessionID, id string) (Post, error) {
 	p, err := scanPost(r.db.QueryRowContext(ctx, `SELECT `+columns+` FROM posts WHERE id = $1 AND session_id = $2`, id, sessionID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Post{}, ErrNotFound
+	}
+	return p, err
+}
+
+// GetByID ignores the session; only for links that carry their own signature.
+func (r *Repo) GetByID(ctx context.Context, id string) (Post, error) {
+	p, err := scanPost(r.db.QueryRowContext(ctx, `SELECT `+columns+` FROM posts WHERE id = $1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Post{}, ErrNotFound
 	}
@@ -153,11 +189,17 @@ func (r *Repo) transition(ctx context.Context, sessionID, id string, ev Event, s
 	return p, err
 }
 
-func (r *Repo) UpdateContent(ctx context.Context, sessionID, id, content string) (Post, error) {
+// UpdateContent replaces the content, and the card when c is not nil.
+func (r *Repo) UpdateContent(ctx context.Context, sessionID, id, content string, c *card.Card) (Post, error) {
 	if err := validateContent(content); err != nil {
 		return Post{}, err
 	}
-	return r.transition(ctx, sessionID, id, EvEdit, `content = $5, updated_at = $6`, content, r.now())
+	cv, err := cardValue(c)
+	if err != nil {
+		return Post{}, err
+	}
+	return r.transition(ctx, sessionID, id, EvEdit,
+		`content = $5, updated_at = $6, card = COALESCE($7::jsonb, card)`, content, r.now(), cv)
 }
 
 func (r *Repo) Schedule(ctx context.Context, sessionID, id string, at time.Time) (Post, error) {

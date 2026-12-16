@@ -3,11 +3,13 @@ package post
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/card"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/clock"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/store"
 	"github.com/stretchr/testify/require"
@@ -39,7 +41,7 @@ func seedSession(t *testing.T, db *sql.DB, id, role string) {
 
 func (f fixture) create(t *testing.T, session string) Post {
 	t.Helper()
-	p, err := f.r.Create(f.ctx, session, "hello", "zh")
+	p, err := f.r.Create(f.ctx, session, "hello", "zh", nil)
 	require.NoError(t, err)
 	return p
 }
@@ -60,13 +62,13 @@ func (f fixture) exec(t *testing.T, q string, args ...any) {
 
 func TestCreateValidates(t *testing.T) {
 	f := setup(t)
-	_, err := f.r.Create(f.ctx, "s1", strings.Repeat("字", 3001), "zh")
+	_, err := f.r.Create(f.ctx, "s1", strings.Repeat("字", 3001), "zh", nil)
 	require.ErrorIs(t, err, ErrTooLong)
-	_, err = f.r.Create(f.ctx, "s1", "x", "jp")
+	_, err = f.r.Create(f.ctx, "s1", "x", "jp", nil)
 	require.ErrorIs(t, err, ErrBadLanguage)
-	_, err = f.r.Create(f.ctx, "s1", "   ", "zh")
+	_, err = f.r.Create(f.ctx, "s1", "   ", "zh", nil)
 	require.ErrorIs(t, err, ErrEmpty)
-	p, err := f.r.Create(f.ctx, "s1", strings.Repeat("字", 3000), "zh")
+	p, err := f.r.Create(f.ctx, "s1", strings.Repeat("字", 3000), "zh", nil)
 	require.NoError(t, err)
 	require.Equal(t, Draft, p.Status)
 	require.Equal(t, T0, p.CreatedAt)
@@ -94,7 +96,7 @@ func TestOtherSessionIsNotFound(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotFound)
 	_, err = f.r.Schedule(f.ctx, "s2", p.ID, T0.Add(time.Hour))
 	require.ErrorIs(t, err, ErrNotFound)
-	_, err = f.r.UpdateContent(f.ctx, "s2", p.ID, "x")
+	_, err = f.r.UpdateContent(f.ctx, "s2", p.ID, "x", nil)
 	require.ErrorIs(t, err, ErrNotFound)
 	require.ErrorIs(t, f.r.Delete(f.ctx, "s2", p.ID), ErrNotFound)
 	list, err := f.r.List(f.ctx, "s2", "")
@@ -106,12 +108,12 @@ func TestUpdateContent(t *testing.T) {
 	f := setup(t)
 	p := f.schedule(t, "s1", T0.Add(time.Hour))
 	f.clk.Advance(time.Minute)
-	got, err := f.r.UpdateContent(f.ctx, "s1", p.ID, "new")
+	got, err := f.r.UpdateContent(f.ctx, "s1", p.ID, "new", nil)
 	require.NoError(t, err)
 	require.Equal(t, "new", got.Content)
 	require.Equal(t, Scheduled, got.Status)
 	require.Equal(t, T0.Add(time.Minute), got.UpdatedAt)
-	_, err = f.r.UpdateContent(f.ctx, "s1", p.ID, strings.Repeat("a", 3001))
+	_, err = f.r.UpdateContent(f.ctx, "s1", p.ID, strings.Repeat("a", 3001), nil)
 	require.ErrorIs(t, err, ErrTooLong)
 }
 
@@ -267,5 +269,71 @@ func TestUnscheduleRetryMarkPostedDelete(t *testing.T) {
 	d := f.create(t, "s1")
 	require.NoError(t, f.r.Delete(f.ctx, "s1", d.ID))
 	_, err = f.r.Get(f.ctx, "s1", d.ID)
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func testCard() *card.Card {
+	return &card.Card{Title: "標題", Points: []string{"一", "二"}, Code: "x := 1", Tag: "Backend · Go"}
+}
+
+func TestCreateStoresCard(t *testing.T) {
+	f := setup(t)
+	p, err := f.r.Create(f.ctx, "s1", "hello", "zh", testCard())
+	require.NoError(t, err)
+	require.Equal(t, testCard(), p.Card)
+	got, err := f.r.Get(f.ctx, "s1", p.ID)
+	require.NoError(t, err)
+	require.Equal(t, testCard(), got.Card)
+}
+
+func TestCreateRejectsInvalidCard(t *testing.T) {
+	f := setup(t)
+	c := testCard()
+	c.Points = []string{"只有一條"}
+	_, err := f.r.Create(f.ctx, "s1", "hello", "zh", c)
+	require.ErrorIs(t, err, ErrBadCard)
+	require.ErrorIs(t, err, card.ErrInvalid)
+}
+
+func TestUpdateContentNilKeepsCard(t *testing.T) {
+	f := setup(t)
+	p, err := f.r.Create(f.ctx, "s1", "hello", "zh", testCard())
+	require.NoError(t, err)
+	p, err = f.r.UpdateContent(f.ctx, "s1", p.ID, "v2", nil)
+	require.NoError(t, err)
+	require.Equal(t, "v2", p.Content)
+	require.Equal(t, testCard(), p.Card)
+}
+
+func TestUpdateContentReplacesCard(t *testing.T) {
+	f := setup(t)
+	p, err := f.r.Create(f.ctx, "s1", "hello", "zh", testCard())
+	require.NoError(t, err)
+	c := testCard()
+	c.Title = "新標題"
+	p, err = f.r.UpdateContent(f.ctx, "s1", p.ID, "v2", c)
+	require.NoError(t, err)
+	require.Equal(t, "新標題", p.Card.Title)
+	c.Tag = ""
+	_, err = f.r.UpdateContent(f.ctx, "s1", p.ID, "v3", c)
+	require.ErrorIs(t, err, ErrBadCard)
+}
+
+func TestPostWithoutCard(t *testing.T) {
+	f := setup(t)
+	p := f.create(t, "s1")
+	require.Nil(t, p.Card)
+	b, err := json.Marshal(p)
+	require.NoError(t, err)
+	require.Contains(t, string(b), `"card":null`)
+}
+
+func TestGetByID(t *testing.T) {
+	f := setup(t)
+	p := f.create(t, "s2")
+	got, err := f.r.GetByID(f.ctx, p.ID)
+	require.NoError(t, err)
+	require.Equal(t, p.ID, got.ID)
+	_, err = f.r.GetByID(f.ctx, "nope")
 	require.ErrorIs(t, err, ErrNotFound)
 }

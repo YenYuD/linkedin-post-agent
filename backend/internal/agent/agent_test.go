@@ -105,7 +105,7 @@ func (e env) onlyPost(t *testing.T) post.Post {
 
 func (e env) seedDraft(t *testing.T) post.Post {
 	t.Helper()
-	p, err := e.repo.Create(e.ctx, "s1", "原稿", "zh")
+	p, err := e.repo.Create(e.ctx, "s1", "原稿", "zh", nil)
 	require.NoError(t, err)
 	return p
 }

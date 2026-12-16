@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/card"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/post"
 )
 
@@ -23,19 +25,34 @@ func obj(props map[string]any) map[string]any {
 
 var str = map[string]any{"type": "string"}
 
+var cardSchema = func() map[string]any {
+	c := obj(map[string]any{
+		"title": map[string]any{"type": "string", "description": "卡片標題，最多 30 字。超過 12 字時用一個 \\n 斷在語意完整的地方（不要把詞拆開）"},
+		"points": map[string]any{"type": "array", "items": str,
+			"description": "2～3 條重點，每條最多 25 字，短句、不要句號"},
+		"code": map[string]any{"type": "string",
+			"description": "一小段最能代表主題的程式碼，最多 8 行、每行 50 字元；沒有適合的就給空字串"},
+		"tag": map[string]any{"type": "string", "description": "技術領域標籤，最多 24 字，例如 Backend · Go、Frontend · React"},
+	})
+	c["description"] = "配圖卡片的內容，會排進 1200×1200 的圖片"
+	return c
+}()
+
 var Tools = []ToolDef{
 	{
 		Name:        "create_draft",
-		Description: "把寫好的貼文存成新草稿。content 是完整貼文內容（最多 3000 字），language 是 zh 或 en。",
+		Description: "把寫好的貼文存成新草稿，並附上配圖卡片內容。content 是完整貼文內容（最多 3000 字），language 是 zh 或 en。",
 		Schema: obj(map[string]any{
 			"content":  map[string]any{"type": "string", "description": "完整貼文內容"},
 			"language": map[string]any{"type": "string", "enum": []string{"zh", "en"}},
+			"card":     cardSchema,
 		}),
 	},
 	{
 		Name:        "update_draft",
-		Description: "用新內容取代某篇貼文的內容。只能改草稿或已排程的貼文。",
-		Schema:      obj(map[string]any{"post_id": str, "content": map[string]any{"type": "string", "description": "修改後的完整貼文內容"}}),
+		Description: "用新內容取代某篇貼文的內容，配圖卡片也跟著新內容更新。只能改草稿或已排程的貼文。",
+		Schema: obj(map[string]any{"post_id": str, "content": map[string]any{"type": "string", "description": "修改後的完整貼文內容"},
+			"card": cardSchema}),
 	},
 	{
 		Name:        "list_posts",
@@ -73,11 +90,12 @@ var tzSuffix = regexp.MustCompile(`(Z|[+-]\d{2}:\d{2})$`)
 // it can read and fix.
 func (ex *ToolExecutor) Execute(ctx context.Context, sessionID, name string, input json.RawMessage) (string, bool) {
 	var in struct {
-		PostID    string `json:"post_id"`
-		Content   string `json:"content"`
-		Language  string `json:"language"`
-		Status    string `json:"status"`
-		PublishAt string `json:"publish_at"`
+		PostID    string     `json:"post_id"`
+		Content   string     `json:"content"`
+		Language  string     `json:"language"`
+		Status    string     `json:"status"`
+		PublishAt string     `json:"publish_at"`
+		Card      *card.Card `json:"card"`
 	}
 	if err := json.Unmarshal(input, &in); err != nil {
 		return "參數不是合法的 JSON：" + err.Error(), true
@@ -87,9 +105,9 @@ func (ex *ToolExecutor) Execute(ctx context.Context, sessionID, name string, inp
 	var err error
 	switch name {
 	case "create_draft":
-		p, err = ex.posts.Create(ctx, sessionID, in.Content, in.Language)
+		p, err = ex.posts.Create(ctx, sessionID, in.Content, in.Language, in.Card)
 	case "update_draft":
-		p, err = ex.posts.UpdateContent(ctx, sessionID, in.PostID, in.Content)
+		p, err = ex.posts.UpdateContent(ctx, sessionID, in.PostID, in.Content, in.Card)
 	case "list_posts":
 		return ex.list(ctx, sessionID, in.Status)
 	case "schedule_post":
@@ -142,6 +160,8 @@ func describe(err error) string {
 		return "language 只能是 zh 或 en"
 	case errors.Is(err, post.ErrInvalidTransition):
 		return "這篇貼文目前的狀態不能做這個動作，請先用 list_posts 查看狀態"
+	case errors.Is(err, post.ErrBadCard):
+		return "配圖卡片內容不符合限制，" + strings.TrimPrefix(err.Error(), post.ErrBadCard.Error()+": "+card.ErrInvalid.Error()+": ")
 	case errors.Is(err, post.ErrConflict):
 		return "這篇貼文剛剛被改過了，請先用 list_posts 查看最新狀態"
 	default:

@@ -24,9 +24,46 @@ func newExecutor(t *testing.T) (*ToolExecutor, *post.Repo) {
 
 func mustCreate(t *testing.T, repo *post.Repo, session string) post.Post {
 	t.Helper()
-	p, err := repo.Create(context.Background(), session, "hello", "zh")
+	p, err := repo.Create(context.Background(), session, "hello", "zh", nil)
 	require.NoError(t, err)
 	return p
+}
+
+func TestCreateDraftWithCard(t *testing.T) {
+	ex, repo := newExecutor(t)
+	ctx := context.Background()
+	res, isErr := ex.Execute(ctx, "s1", "create_draft", js(`{"content":"Go context","language":"zh",`+
+		`"card":{"title":"Go 的 context\n怎麼傳","points":["取消要往下傳","不要存在 struct"],"code":"","tag":"Backend · Go"}}`))
+	require.False(t, isErr, res)
+	var out struct{ Post post.Post }
+	require.NoError(t, json.Unmarshal([]byte(res), &out))
+	got, err := repo.Get(ctx, "s1", out.Post.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Go 的 context\n怎麼傳", got.Card.Title)
+	require.Equal(t, "Backend · Go", got.Card.Tag)
+}
+
+func TestCreateDraftInvalidCardIsToolError(t *testing.T) {
+	ex, _ := newExecutor(t)
+	res, isErr := ex.Execute(context.Background(), "s1", "create_draft", js(`{"content":"x","language":"zh",`+
+		`"card":{"title":"t","points":["1","2","3","4"],"code":"","tag":"Go"}}`))
+	require.True(t, isErr)
+	require.Contains(t, res, "重點要 2～3 條")
+}
+
+func TestToolSchemasStrict(t *testing.T) {
+	for _, name := range []string{"create_draft", "update_draft"} {
+		var def ToolDef
+		for _, d := range Tools {
+			if d.Name == name {
+				def = d
+			}
+		}
+		require.Contains(t, def.Schema["required"], "card", name)
+		c := def.Schema["properties"].(map[string]any)["card"].(map[string]any)
+		require.Equal(t, false, c["additionalProperties"])
+		require.ElementsMatch(t, []string{"code", "points", "tag", "title"}, c["required"])
+	}
 }
 
 func TestToolDefsAreStrict(t *testing.T) {

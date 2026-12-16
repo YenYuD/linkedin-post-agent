@@ -74,7 +74,7 @@ func (s *server) patchPost(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.Posts.Get(r.Context(), sid, id)
 	if err == nil && in.Content != nil {
-		p, err = s.Posts.UpdateContent(r.Context(), sid, id, *in.Content)
+		p, err = s.Posts.UpdateContent(r.Context(), sid, id, *in.Content, nil)
 	}
 	if err == nil && in.PublishAt != nil {
 		if p.Status != post.Scheduled {
