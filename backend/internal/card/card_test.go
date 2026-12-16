@@ -153,3 +153,11 @@ func TestSignedURLRoundTrip(t *testing.T) {
 	require.False(t, VerifySig(secret, "post1", exp, sig, now.Add(2*time.Hour)))
 	require.False(t, VerifySig(secret, "post1", "notanumber", sig, now))
 }
+
+func TestHTMLFontStackCoversDebianNames(t *testing.T) {
+	out, err := HTML(valid())
+	require.NoError(t, err)
+	s := string(out)
+	require.Contains(t, s, `"Noto Sans TC", "Noto Sans CJK TC"`)
+	require.Contains(t, s, `"Noto Color Emoji"`)
+}
