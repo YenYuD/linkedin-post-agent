@@ -5,6 +5,7 @@ import { errorText } from '../lib/errors'
 import { STATUS_LABEL, STATUS_STYLE } from '../lib/status'
 import { formatTaipei, toLocalInput, toRfc3339Taipei } from '../lib/time'
 import type { Post } from '../lib/types'
+import CardPreview from './CardPreview'
 import LinkedInButton from './LinkedInButton'
 
 export default function PostEditor({ post, onClose }: { post: Post; onClose: () => void }) {
@@ -78,6 +79,8 @@ export default function PostEditor({ post, onClose }: { post: Post; onClose: () 
           <div className="mt-3 rounded-lg bg-slate-50 p-3 text-sm leading-relaxed whitespace-pre-wrap">{post.content}</div>
         )}
         <p className="mt-1 text-right text-xs text-slate-400">{[...content].length} / 3000</p>
+
+        {post.card && <CardPreview key={post.updated_at} postId={post.id} version={post.updated_at} />}
 
         {editable && (
           <label className="mt-2 flex items-center gap-2 text-sm text-slate-700">

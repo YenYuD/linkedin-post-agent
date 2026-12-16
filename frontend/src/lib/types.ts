@@ -13,6 +13,14 @@ export interface Post {
   created_at: string
   updated_at: string
   share_url: string
+  card: PostCard | null
+}
+
+export interface PostCard {
+  title: string
+  points: string[]
+  code: string
+  tag: string
 }
 
 export interface Me {
