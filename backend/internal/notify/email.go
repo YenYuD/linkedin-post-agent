@@ -24,6 +24,9 @@ type Email struct {
 	AppBaseURL string
 	BaseURL    string
 	HTTP       *http.Client
+	// CardURL returns a download link for the post's card image, or "" for none.
+	// It must return the same link on every retry of one reminder (idempotency key).
+	CardURL func(post.Post) string
 }
 
 var htmlTmpl = template.Must(template.New("mail").Parse(`<!doctype html>
@@ -33,30 +36,40 @@ var htmlTmpl = template.Must(template.New("mail").Parse(`<!doctype html>
 <p style="margin:24px 0">
 <a href="{{.ShareURL}}" style="background:#0a66c2;color:#fff;padding:10px 18px;border-radius:20px;text-decoration:none;font-weight:600">在 LinkedIn 開啟</a>
 </p>
-<p style="font-size:13px;color:#57606a">發出之後，記得回 <a href="{{.AppURL}}">LinkedIn 發文助理</a> 按「我已發出」。</p>
+{{if .CardURL}}<p style="font-size:14px">配圖：<a href="{{.CardURL}}">下載配圖</a>（發文時自己把圖片加進去）</p>
+{{end}}<p style="font-size:13px;color:#57606a">發出之後，記得回 <a href="{{.AppURL}}">LinkedIn 發文助理</a> 按「我已發出」。</p>
 </body></html>`))
 
 type mailData struct {
 	Content  string
 	ShareURL template.URL
 	AppURL   template.URL
+	CardURL  string
 }
 
 func (e *Email) Notify(ctx context.Context, p post.Post) error {
 	share := ShareURL(p.Content)
+	cardURL := ""
+	if e.CardURL != nil {
+		cardURL = e.CardURL(p)
+	}
 	var h bytes.Buffer
-	if err := htmlTmpl.Execute(&h, mailData{Content: p.Content, ShareURL: template.URL(share), AppURL: template.URL(e.AppBaseURL)}); err != nil {
+	if err := htmlTmpl.Execute(&h, mailData{Content: p.Content, ShareURL: template.URL(share),
+		AppURL: template.URL(e.AppBaseURL), CardURL: cardURL}); err != nil {
 		return err
 	}
-	text := strings.Join([]string{
+	lines := []string{
 		"你排程的貼文到時間了：",
 		"",
 		p.Content,
 		"",
 		"在 LinkedIn 開啟：" + share,
-		"",
-		"發出之後，記得回 LinkedIn 發文助理按「我已發出」：" + e.AppBaseURL,
-	}, "\n")
+	}
+	if cardURL != "" {
+		lines = append(lines, "下載配圖："+cardURL)
+	}
+	lines = append(lines, "", "發出之後，記得回 LinkedIn 發文助理按「我已發出」："+e.AppBaseURL)
+	text := strings.Join(lines, "\n")
 
 	body, err := json.Marshal(map[string]any{
 		"from":    e.From,

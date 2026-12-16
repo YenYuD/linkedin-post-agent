@@ -13,6 +13,7 @@ import (
 
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/agent"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/auth"
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/card"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/clock"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/config"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/httpapi"
@@ -23,6 +24,8 @@ import (
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/usage"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/web"
 )
+
+const cardLinkTTL = 7 * 24 * time.Hour
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -62,8 +65,18 @@ func run(logger *slog.Logger) error {
 	}
 
 	var email scheduler.Notifier
+	cardSecret := []byte(cfg.SessionSecret)
+	cards := card.NewRenderer(cfg.ChromePath)
+	defer cards.Close()
 	if cfg.ResendAPIKey != "" && cfg.OwnerEmail != "" {
-		email = &notify.Email{APIKey: cfg.ResendAPIKey, From: cfg.MailFrom, To: cfg.OwnerEmail, AppBaseURL: cfg.AppBaseURL}
+		email = &notify.Email{APIKey: cfg.ResendAPIKey, From: cfg.MailFrom, To: cfg.OwnerEmail, AppBaseURL: cfg.AppBaseURL,
+			CardURL: func(p post.Post) string {
+				if p.Card == nil || p.PublishAt == nil {
+					return ""
+				}
+				// Derived from the scheduled time so every retry sends the same body.
+				return card.SignURL(cardSecret, cfg.AppBaseURL, p.ID, p.PublishAt.Add(cardLinkTTL))
+			}}
 		logger.Info("owner reminders go by email")
 	} else {
 		logger.Warn("RESEND_API_KEY or OWNER_EMAIL not set: owner reminders are in-app only")
@@ -113,6 +126,9 @@ func run(logger *slog.Logger) error {
 		Convs:         convs,
 		OwnerPassword: cfg.OwnerPassword,
 		CookieSecure:  cfg.CookieSecure,
+		Cards:         cards,
+		CardSecret:    cardSecret,
+		Clock:         clk,
 		Log:           logger,
 	}))
 	mux.Handle("/", web.Handler())

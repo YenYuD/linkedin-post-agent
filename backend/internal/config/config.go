@@ -21,6 +21,7 @@ type Config struct {
 	GlobalDailyLimit int
 	GuestDailyLimit  int
 	CookieSecure     bool
+	ChromePath       string
 }
 
 func Load() (Config, error) {
@@ -33,6 +34,7 @@ func Load() (Config, error) {
 		SessionSecret: os.Getenv("SESSION_SECRET"),
 		ResendAPIKey:  os.Getenv("RESEND_API_KEY"),
 		OwnerEmail:    os.Getenv("OWNER_EMAIL"),
+		ChromePath:    os.Getenv("CHROME_PATH"),
 		MailFrom:      env("MAIL_FROM", "onboarding@resend.dev"),
 		AppBaseURL:    env("APP_BASE_URL", "http://localhost:5173"),
 		CookieSecure:  os.Getenv("COOKIE_SECURE") != "false",

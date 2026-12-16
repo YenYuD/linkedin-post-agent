@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/agent"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/auth"
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/card"
+	"github.com/YenYuD/linkedin-post-agent/backend/internal/clock"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/notify"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/post"
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/usage"
@@ -25,6 +28,13 @@ type Deps struct {
 	OwnerPassword string
 	CookieSecure  bool
 	Log           *slog.Logger
+	Cards         CardRenderer
+	CardSecret    []byte
+	Clock         clock.Clock
+}
+
+type CardRenderer interface {
+	Render(ctx context.Context, c card.Card) ([]byte, error)
 }
 
 type server struct{ Deps }
@@ -33,11 +43,15 @@ func New(d Deps) http.Handler {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
+	if d.Clock == nil {
+		d.Clock = clock.Real{}
+	}
 	s := &server{d}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/auth/login", s.login)
 	mux.HandleFunc("POST /api/auth/guest", s.guest)
 	mux.HandleFunc("POST /api/auth/logout", s.logout)
+	mux.HandleFunc("GET /api/public/cards/{id}", s.publicCard)
 
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /api/me", s.me)
@@ -54,6 +68,7 @@ func New(d Deps) http.Handler {
 	authed.HandleFunc("POST /api/posts/{id}/retry", s.postAction(s.Posts.Retry))
 	authed.HandleFunc("POST /api/posts/{id}/mark-posted", s.postAction(s.Posts.MarkPosted))
 	authed.HandleFunc("DELETE /api/posts/{id}", s.deletePost)
+	authed.HandleFunc("GET /api/posts/{id}/card", s.postCard)
 	mux.Handle("/api/", d.Sessions.Middleware(authed))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -121,6 +136,9 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeErr(w, 429, "session_limit", "今天的試用次數用完了，明天再來")
 	case errors.Is(err, usage.ErrGlobalLimit):
 		writeErr(w, 429, "global_limit", "今天全站的使用量已滿，明天再來")
+	case errors.Is(err, card.ErrUnavailable):
+		s.Log.Error("card render", "path", r.URL.Path, "err", err)
+		writeErr(w, 503, "card_unavailable", "配圖暫時產生不出來，請稍後再試")
 	case errors.Is(err, agent.ErrLLM):
 		s.Log.Error("llm error", "path", r.URL.Path, "err", err)
 		writeErr(w, 502, "llm_error", "AI 暫時沒有回應，請再試一次")

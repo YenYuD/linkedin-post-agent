@@ -84,3 +84,29 @@ func TestEmailErrorClassification(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, scheduler.IsRetryable(err))
 }
+
+func TestEmailLinksCardWithoutRendering(t *testing.T) {
+	var got captured
+	srv := newServer(t, 200, &got)
+	e := newEmail(srv.URL)
+	link := "https://app.example/api/public/cards/p1?exp=1&sig=ab"
+	e.CardURL = func(p post.Post) string { return link }
+	require.NoError(t, e.Notify(context.Background(), samplePost()))
+	require.Contains(t, got.body["text"], "下載配圖："+link)
+	h := got.body["html"].(string)
+	require.Contains(t, h, "下載配圖")
+	require.Contains(t, h, `href="https://app.example/api/public/cards/p1?exp=1&amp;sig=ab"`)
+}
+
+func TestEmailWithoutCard(t *testing.T) {
+	var got captured
+	srv := newServer(t, 200, &got)
+	e := newEmail(srv.URL)
+	e.CardURL = func(p post.Post) string { return "" }
+	require.NoError(t, e.Notify(context.Background(), samplePost()))
+	require.NotContains(t, got.body["text"], "下載配圖")
+	require.NotContains(t, got.body["html"], "下載配圖")
+	// nil CardURL behaves the same.
+	require.NoError(t, newEmail(srv.URL).Notify(context.Background(), samplePost()))
+	require.NotContains(t, got.body["html"], "下載配圖")
+}

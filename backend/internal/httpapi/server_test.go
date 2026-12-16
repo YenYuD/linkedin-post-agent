@@ -55,6 +55,8 @@ func toolCall(id, name, args string) *agent.Reply {
 }
 
 type testServer struct {
+	cards   *fakeCards
+	clk     *clock.Fake
 	url     string
 	llm     *scriptLLM
 	posts   *post.Repo
@@ -70,7 +72,11 @@ func newServer(t *testing.T) *testServer {
 	llm := &scriptLLM{}
 	use := usage.New(db, clk, 20, 300)
 	a := agent.New(llm, agent.NewConversations(db, clk), agent.NewToolExecutor(posts), posts, use, clk)
+	cards := &fakeCards{png: []byte("\x89PNG fake")}
 	h := New(Deps{
+		Cards:         cards,
+		CardSecret:    []byte("cardsecret"),
+		Clock:         clk,
 		Sessions:      auth.NewSessions(db, clk, "secret"),
 		LoginLimiter:  auth.NewLimiter(5, time.Minute, clk),
 		Usage:         use,
@@ -82,7 +88,7 @@ func newServer(t *testing.T) *testServer {
 	})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &testServer{url: srv.URL, llm: llm, posts: posts, exec: func(q string, args ...any) {
+	return &testServer{cards: cards, clk: clk, url: srv.URL, llm: llm, posts: posts, exec: func(q string, args ...any) {
 		_, err := db.Exec(q, args...)
 		require.NoError(t, err)
 	}, firstID: func() string {
