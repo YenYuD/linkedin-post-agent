@@ -135,7 +135,7 @@ export default function MainPage() {
   return (
     <div className="flex h-full flex-col bg-slate-50">
       <header className="flex items-center gap-3 border-b border-slate-200 bg-white px-4 py-2.5">
-        <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-[#0a66c2] text-sm font-bold text-white">in</span>
+        <img src="/favicon.svg" alt="" className="h-7 w-7" />
         <h1 className="font-semibold text-slate-900">LinkedIn 發文助理</h1>
         <span className="hidden sm:inline rounded-full bg-slate-100 px-2.5 py-0.5 text-xs text-slate-600">
           {me.role === 'owner' ? '擁有者・提醒會寄到信箱' : `訪客・今天剩 ${me.remaining_today} 次`}

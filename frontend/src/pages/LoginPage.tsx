@@ -29,7 +29,7 @@ export default function LoginPage() {
     <main className="min-h-full bg-slate-50 flex items-center justify-center px-4 py-12">
       <div className="w-full max-w-md">
         <div className="flex items-center gap-2 mb-6">
-          <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#0a66c2] text-white font-bold">in</span>
+          <img src="/favicon.svg" alt="" className="h-9 w-9" />
           <h1 className="text-2xl font-semibold text-slate-900">LinkedIn 發文助理</h1>
         </div>
         <p className="text-slate-600 leading-relaxed mb-8">
