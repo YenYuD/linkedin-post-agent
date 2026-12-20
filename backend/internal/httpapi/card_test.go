@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -134,29 +135,28 @@ func TestSignedCardURL(t *testing.T) {
 	bad(u.Path, q)
 }
 
-func TestCardCachedUntilPostChanges(t *testing.T) {
+func TestCardRendersOncePerCard(t *testing.T) {
 	ts := newServer(t)
 	c := ts.client(t)
 	c.guest()
 	id := draftWithCard(t, ts, c, true)
-	for range 3 {
-		resp, _ := c.raw("/api/posts/" + id + "/card")
-		require.Equal(t, 200, resp.StatusCode)
-	}
-	require.Len(t, ts.cards.got, 1)
-
-	ts.clk.Advance(time.Minute)
-	c.ok("PATCH", "/api/posts/"+id, map[string]string{"content": "改過"})
-	resp, _ := c.raw("/api/posts/" + id + "/card")
-	require.Equal(t, 200, resp.StatusCode)
-	require.Len(t, ts.cards.got, 2)
 
 	ts.cards.err = card.ErrUnavailable
-	ts.clk.Advance(time.Minute)
-	c.ok("PATCH", "/api/posts/"+id, map[string]string{"content": "再改"})
-	resp, _ = c.raw("/api/posts/" + id + "/card")
+	resp, _ := c.raw("/api/posts/" + id + "/card")
 	require.Equal(t, 503, resp.StatusCode)
 	ts.cards.err = nil
+	for i := range 3 {
+		ts.clk.Advance(time.Minute)
+		c.ok("PATCH", "/api/posts/"+id, map[string]string{"content": fmt.Sprintf("改 %d", i)})
+		resp, _ = c.raw("/api/posts/" + id + "/card")
+		require.Equal(t, 200, resp.StatusCode)
+	}
+	require.Len(t, ts.cards.got, 2, "one failure, then one render however often the text changes")
+
+	newCard := card.Card{Title: "新標題", Points: []string{"一", "二"}, Tag: "Go"}
+	_, err := ts.posts.UpdateContent(t.Context(), ts.owner(id), id, "內文", &newCard)
+	require.NoError(t, err)
 	resp, _ = c.raw("/api/posts/" + id + "/card")
-	require.Equal(t, 200, resp.StatusCode, "failures are not cached")
+	require.Equal(t, 200, resp.StatusCode)
+	require.Len(t, ts.cards.got, 3)
 }

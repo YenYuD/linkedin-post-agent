@@ -79,6 +79,7 @@ func newServer(t *testing.T) *testServer {
 		Clock:         clk,
 		Sessions:      auth.NewSessions(db, clk, "secret"),
 		LoginLimiter:  auth.NewLimiter(5, time.Minute, clk),
+		GuestLimiter:  auth.NewLimiter(8, 24*time.Hour, clk),
 		Usage:         use,
 		Posts:         posts,
 		Agent:         a,
@@ -148,6 +149,34 @@ func (c *client) guest() {
 	c.ok("POST", "/api/auth/guest", nil)
 }
 
+// owner returns the session a post belongs to.
+func (ts *testServer) owner(id string) string {
+	p, err := ts.posts.GetByID(context.Background(), id)
+	if err != nil {
+		panic(err)
+	}
+	return p.SessionID
+}
+
+func TestGuestCreationIsLimitedPerIP(t *testing.T) {
+	ts := newServer(t)
+	for range 8 {
+		ts.client(t).guest()
+	}
+	code, out, _ := ts.client(t).do("POST", "/api/auth/guest", nil)
+	require.Equal(t, 429, code)
+	require.Equal(t, "too_many_guests", errCode(out))
+	ts.clk.Advance(24 * time.Hour)
+	ts.client(t).guest()
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	rec := httptest.NewRecorder()
+	SecurityHeaders(http.NotFoundHandler()).ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	require.Contains(t, rec.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'")
+	require.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+}
+
 func TestGuestFlowEndToEnd(t *testing.T) {
 	ts := newServer(t)
 	c := ts.client(t)
@@ -206,7 +235,7 @@ func TestGuestFlowEndToEnd(t *testing.T) {
 	got := c.ok("GET", "/api/conversations/latest", nil)
 	require.Equal(t, convID, got["id"])
 	me = c.ok("GET", "/api/me", nil)
-	require.Equal(t, float64(19), me["remaining_today"])
+	require.Equal(t, float64(18), me["remaining_today"])
 }
 
 func TestCrossSessionAccessIs404(t *testing.T) {

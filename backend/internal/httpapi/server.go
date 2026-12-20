@@ -21,6 +21,7 @@ const maxBody = 64 << 10
 type Deps struct {
 	Sessions      *auth.Sessions
 	LoginLimiter  *auth.Limiter
+	GuestLimiter  *auth.Limiter
 	Usage         *usage.Usage
 	Posts         *post.Repo
 	Agent         *agent.Agent

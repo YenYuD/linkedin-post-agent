@@ -52,6 +52,10 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) guest(w http.ResponseWriter, r *http.Request) {
+	if !s.GuestLimiter.Allow(auth.ClientIP(r)) {
+		writeErr(w, 429, "too_many_guests", "這個網路今天建立太多次試用了，請明天再來")
+		return
+	}
 	s.startSession(w, r, auth.Guest)
 }
 

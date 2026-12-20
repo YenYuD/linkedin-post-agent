@@ -1,6 +1,6 @@
 module github.com/YenYuD/linkedin-post-agent/backend
 
-go 1.27.1
+go 1.27.5
 
 require (
 	github.com/chromedp/cdproto v0.161.4

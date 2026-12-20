@@ -7,7 +7,7 @@ RUN npm ci
 COPY frontend/ ./
 RUN npx tsc -b && npx vite build --outDir /web-dist --emptyOutDir
 
-FROM golang:1.27-bookworm AS build
+FROM golang:1.27.5-bookworm AS build
 WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download

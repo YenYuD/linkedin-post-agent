@@ -109,6 +109,12 @@ func TestClientIP(t *testing.T) {
 	require.Equal(t, "5.6.7.8", ClientIP(r))
 	r.Header.Set("X-Forwarded-For", "9.9.9.9")
 	require.Equal(t, "9.9.9.9", ClientIP(r))
+	r.Header.Set("X-Forwarded-For", "2001:db8:1:2:aaaa::1")
+	first := ClientIP(r)
+	r.Header.Set("X-Forwarded-For", "2001:db8:1:2:bbbb::2")
+	require.Equal(t, first, ClientIP(r), "same /64 counts as one client")
+	r.Header.Set("X-Forwarded-For", "2001:db8:1:3::1")
+	require.NotEqual(t, first, ClientIP(r))
 }
 
 func TestOwnerSessionsShareStablePrincipal(t *testing.T) {

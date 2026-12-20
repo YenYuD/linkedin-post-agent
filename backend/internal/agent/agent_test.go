@@ -385,13 +385,34 @@ func TestOrphanPendingActionDoesNotBlockResume(t *testing.T) {
 	require.Equal(t, StatusIdle, v.Status)
 }
 
-func TestDecideDoesNotChargeUsage(t *testing.T) {
+// A guest who keeps rejecting must not get model calls for free.
+func TestRepeatedRejectsHitTheLimit(t *testing.T) {
+	e := newEnv(t, 3)
+	p := e.seedDraft(t)
+	for range 10 {
+		e.llm.steps = append(e.llm.steps, scheduleStep(p))
+	}
+	v, err := e.a.Send(e.ctx, e.guest, e.conv, "被拒絕就再提一次")
+	require.NoError(t, err)
+	for v.Status == StatusAwaitingApproval && e.llm.calls() < 10 {
+		v, err = e.a.Decide(e.ctx, e.guest, pendingAction(t, v), false, "再提一次")
+		require.NoError(t, err)
+	}
+	require.Equal(t, 3, e.llm.calls())
+	require.Equal(t, StatusIdle, v.Status)
+	require.Equal(t, noticeQuota, v.Notice)
+}
+
+func TestDecisionStillAppliesWhenOutOfQuota(t *testing.T) {
 	e := newEnv(t, 1)
 	p := e.seedDraft(t)
-	e.llm.steps = []step{scheduleStep(p), {reply: textReply("排好了")}}
+	e.llm.steps = []step{scheduleStep(p), {reply: textReply("不該被呼叫")}}
 	v, err := e.a.Send(e.ctx, e.guest, e.conv, "排明天")
 	require.NoError(t, err)
-	_, err = e.a.Decide(e.ctx, e.guest, pendingAction(t, v), true, "")
+	v, err = e.a.Decide(e.ctx, e.guest, pendingAction(t, v), true, "")
 	require.NoError(t, err)
 	require.Equal(t, post.Scheduled, e.onlyPost(t).Status)
+	require.Equal(t, StatusIdle, v.Status)
+	require.Equal(t, noticeQuota, v.Notice)
+	require.Equal(t, 1, e.llm.calls())
 }

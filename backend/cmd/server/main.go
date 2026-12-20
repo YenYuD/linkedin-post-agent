@@ -25,7 +25,10 @@ import (
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/web"
 )
 
-const cardLinkTTL = 7 * 24 * time.Hour
+const (
+	cardLinkTTL     = 7 * 24 * time.Hour
+	guestsPerIPADay = 8
+)
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -120,6 +123,7 @@ func run(logger *slog.Logger) error {
 	mux.Handle("/api/", httpapi.New(httpapi.Deps{
 		Sessions:      sessions,
 		LoginLimiter:  auth.NewLimiter(5, time.Minute, clk),
+		GuestLimiter:  auth.NewLimiter(guestsPerIPADay, 24*time.Hour, clk),
 		Usage:         use,
 		Posts:         posts,
 		Agent:         ag,
@@ -137,7 +141,7 @@ func run(logger *slog.Logger) error {
 		w.Write([]byte(`{"ok":true}`))
 	})
 
-	srv := &http.Server{Addr: cfg.Addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 4 * time.Minute}
+	srv := &http.Server{Addr: cfg.Addr, Handler: httpapi.SecurityHeaders(mux), ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 4 * time.Minute}
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("listening", "addr", cfg.Addr)
