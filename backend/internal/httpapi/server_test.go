@@ -163,6 +163,7 @@ func TestGuestFlowEndToEnd(t *testing.T) {
 	require.True(t, sid.HttpOnly)
 	require.Equal(t, http.SameSiteLaxMode, sid.SameSite)
 	require.Equal(t, "/", sid.Path)
+	require.Equal(t, 24*60*60, sid.MaxAge)
 
 	me := c.ok("GET", "/api/me", nil)
 	require.Equal(t, "guest", me["role"])

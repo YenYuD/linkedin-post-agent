@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"net/http"
-	"time"
 
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/auth"
 )
@@ -17,7 +16,7 @@ func (s *server) setCookie(w http.ResponseWriter, sess auth.Session) {
 		HttpOnly: true,
 		Secure:   s.CookieSecure,
 		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(time.Until(sess.ExpiresAt).Seconds()),
+		MaxAge:   int(sess.ExpiresAt.Sub(s.Clock.Now()).Seconds()),
 	})
 }
 
