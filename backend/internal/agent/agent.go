@@ -25,6 +25,7 @@ const (
 	noticeRefusal   = "這個請求被拒絕了，換個說法試試"
 	noticeTurnLimit = "這個回合太長了，先停在這裡"
 	noticeTruncated = "回覆太長被截斷了，請要求短一點的內容"
+	noticeQuota     = "你的決定已經生效，但今天的試用次數用完了，AI 明天才能繼續回覆"
 )
 
 type Agent struct {
@@ -76,8 +77,6 @@ func (a *Agent) Decide(ctx context.Context, s auth.Session, actionID string, app
 	if err != nil {
 		return View{}, err
 	}
-	// Approving continues a turn the user already paid for when sending, so decisions
-	// don't consume usage; a guest out of quota can still answer the card.
 	if err := a.convs.DecideAction(ctx, act.ID, approve, reason); err != nil {
 		return View{}, err
 	}
@@ -134,6 +133,14 @@ func (a *Agent) Decide(ctx context.Context, s auth.Session, actionID string, app
 	}
 	c.Messages = append(c.Messages, a.llm.ToolResults(results)...)
 	c.PendingResults = nil
+	// Resuming calls the model again, so it costs a turn like sending does; otherwise
+	// rejecting over and over would be free. The decision itself has already applied.
+	if err := a.use.Consume(ctx, s); errors.Is(err, usage.ErrSessionLimit) || errors.Is(err, usage.ErrGlobalLimit) {
+		return a.finish(ctx, s, c, StatusIdle, noticeQuota)
+	} else if err != nil {
+		a.finish(ctx, s, c, StatusIdle, "")
+		return View{}, err
+	}
 	// Approved tools already ran; if the model call fails, keep their results so the
 	// model sees them next turn.
 	return a.run(ctx, s, c, len(c.Messages))

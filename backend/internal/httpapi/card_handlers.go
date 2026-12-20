@@ -1,8 +1,9 @@
 package httpapi
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"net/http"
-	"strconv"
 	"sync"
 
 	"github.com/YenYuD/linkedin-post-agent/backend/internal/card"
@@ -39,10 +40,14 @@ func (s *server) writeCard(w http.ResponseWriter, r *http.Request, p post.Post, 
 		s.fail(w, r, post.ErrNotFound)
 		return
 	}
-	key := p.ID + "@" + strconv.FormatInt(p.UpdatedAt.UnixNano(), 10)
+	raw, err := json.Marshal(p.Card)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	key := sha256.Sum256(raw)
 	png, ok := s.cardCache.get(key)
 	if !ok {
-		var err error
 		if png, err = s.Cards.Render(r.Context(), *p.Card); err != nil {
 			s.fail(w, r, err)
 			return
@@ -57,24 +62,24 @@ func (s *server) writeCard(w http.ResponseWriter, r *http.Request, p post.Post, 
 	w.Write(png)
 }
 
-// cardCache keeps recent renders keyed by post id and updated_at, so the posts list
-// thumbnails don't screenshot again on every refresh. Any edit changes the key.
+// cardCache keeps recent renders keyed by a hash of the card, so list refreshes and
+// edits to the post text never start another screenshot.
 type cardCache struct {
 	mu  sync.Mutex
 	max int
-	m   map[string][]byte
+	m   map[[sha256.Size]byte][]byte
 }
 
-func newCardCache(max int) *cardCache { return &cardCache{max: max, m: map[string][]byte{}} }
+func newCardCache(max int) *cardCache { return &cardCache{max: max, m: map[[sha256.Size]byte][]byte{}} }
 
-func (c *cardCache) get(k string) ([]byte, bool) {
+func (c *cardCache) get(k [sha256.Size]byte) ([]byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	b, ok := c.m[k]
 	return b, ok
 }
 
-func (c *cardCache) put(k string, b []byte) {
+func (c *cardCache) put(k [sha256.Size]byte, b []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.m) >= c.max {
