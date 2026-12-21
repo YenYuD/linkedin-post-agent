@@ -49,8 +49,15 @@ body { font-family: var(--sans); color: var(--ink); -webkit-font-smoothing: anti
 }
 
 .code { flex: none; padding: 24px 32px; background: var(--panel); overflow: hidden; }
-.code pre { font-family: var(--mono); font-size: 22px; line-height: 1.5; color: var(--text); white-space: pre; tab-size: 2; overflow: hidden; }
+.code pre { font-family: var(--mono); font-size: 22px; line-height: 1.5; color: var(--text); white-space: pre; tab-size: 2; overflow: hidden; font-variant-ligatures: none; }
 .code code { font: inherit; }
+/* 語法高亮：配合米色底與主色 */
+.tk { color: var(--accent); font-weight: 700; }
+.tt { color: #6B3FA0; }
+.tf { color: #1D5C8F; }
+.ts { color: #3B7A2E; }
+.tn { color: #A35200; }
+.tc { color: #7A7266; font-style: italic; }
 
 /* 沒有程式碼：<code> 留空（或整個 <section class="code"> 刪掉）就會隱藏 */
 .code:has(code:empty) { display: none; }
@@ -58,12 +65,12 @@ body { font-family: var(--sans); color: var(--ink); -webkit-font-smoothing: anti
 .footer { flex: none; height: 48px; display: flex; align-items: center; justify-content: flex-end; }
 .tag { font-family: var(--mono); font-size: 20px; color: var(--accent); letter-spacing: 0.04em; white-space: nowrap; }
 
-/* ── 有程式碼：間距收緊、重點緊接標題，留白落在署名上方 ── */
+/* ── 有程式碼：間距收緊，留白落在重點與程式碼之間，程式碼貼近署名 ── */
 .card:has(code:not(:empty)) { padding-top: 64px; padding-bottom: 64px; gap: 32px; }
 .card:has(code:not(:empty)) .points { margin: 0; }
 .card:has(code:not(:empty)) .points li { gap: 24px; padding: 14px 0; font-size: 30px; }
 .card:has(code:not(:empty)) .points li::before { width: 44px; font-size: 22px; }
-.card:has(code:not(:empty)) .footer { margin-top: auto; }
+.card:has(code:not(:empty)) .code { margin-top: auto; }
 </style>
 </head>
 <body>
@@ -77,7 +84,7 @@ body { font-family: var(--sans); color: var(--ink); -webkit-font-smoothing: anti
   </ul>
   {{- if .Code}}
   <section class="code">
-    <pre><code>{{.Code}}</code></pre>
+    <pre><code>{{.CodeHTML}}</code></pre>
   </section>
   {{- end}}
   <div class="footer">

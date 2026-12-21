@@ -78,7 +78,7 @@ func TestToolSchemasStrict(t *testing.T) {
 		require.Contains(t, def.Schema["required"], "card", name)
 		c := def.Schema["properties"].(map[string]any)["card"].(map[string]any)
 		require.Equal(t, false, c["additionalProperties"])
-		require.ElementsMatch(t, []string{"code", "points", "tag", "title"}, c["required"])
+		require.ElementsMatch(t, []string{"code", "lang", "points", "tag", "title"}, c["required"])
 	}
 }
 

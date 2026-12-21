@@ -161,3 +161,32 @@ func TestHTMLFontStackCoversDebianNames(t *testing.T) {
 	require.Contains(t, s, `"Noto Sans TC", "Noto Sans CJK TC"`)
 	require.Contains(t, s, `"Noto Color Emoji"`)
 }
+
+func TestHighlightEscapesAndMarksTokens(t *testing.T) {
+	h := string(Highlight("// <b>\nif x != \"</code><script>\" { return 1 }", "go"))
+	require.NotContains(t, h, "<script>")
+	require.NotContains(t, h, "</code>")
+	require.Contains(t, h, `<span class="tk">if</span>`)
+	require.Contains(t, h, `<span class="tc">// &lt;b&gt;</span>`)
+	require.Contains(t, h, `class="ts"`)
+	require.Contains(t, h, `<span class="tn">1</span>`)
+}
+
+func TestHighlightFallsBackForUnknownCode(t *testing.T) {
+	require.Equal(t, "a &lt; b &amp;&amp; c", string(Highlight("a < b && c", "no-such-lang")))
+}
+
+func TestHTMLHighlightsCode(t *testing.T) {
+	c := valid()
+	c.Code, c.Lang = "return nil", "go"
+	b, err := HTML(c)
+	require.NoError(t, err)
+	require.Contains(t, string(b), `<code><span class="tk">return</span>`)
+}
+
+func TestHighlightFixesLexerSlips(t *testing.T) {
+	h := string(Highlight("http.get('/a', () => x({ s: 200 }))", "typescript"))
+	require.Contains(t, h, `.get(`)
+	require.Contains(t, h, `<span class="tn">200</span>`)
+	require.Contains(t, string(Highlight("const n: number = 1", "typescript")), `<span class="tt">number</span>`)
+}
