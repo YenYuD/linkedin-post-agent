@@ -17,7 +17,7 @@ A full-stack AI agent (Go, React, PostgreSQL) that drafts LinkedIn posts, pauses
 | **後端** | Go 標準庫寫的 HTTP API，貼文狀態轉換集中在一個狀態機，不合法的操作一律擋下 |
 | **可靠性** | 排程存在 PostgreSQL，用 `SKIP LOCKED` 避免重複處理，寄信失敗會退避重試，並帶 idempotency key |
 | **安全** | 訪客資料依 session 隔離、每日額度、登入限速、簽章 cookie 與下載連結 |
-| **交付** | 前後端包成一個執行檔，用 Docker 部署到 Railway；GitHub Actions 跑後端測試（含 race 檢查）、前端 lint 與 build、Docker build |
+| **交付** | 前後端包成一個執行檔。GitHub Actions 跑後端測試（含 race 檢查）、前端 lint 與 build、Docker build，合併到 `main` 且全部通過後自動部署到 Railway |
 
 每個選擇的理由和取捨寫在 **[設計決策](docs/design-decisions.md)**；想看白話版的系統說明，請看[架構說明](docs/architecture-guide.md)。
 
