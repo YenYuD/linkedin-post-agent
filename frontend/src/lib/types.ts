@@ -21,6 +21,7 @@ export interface PostCard {
   points: string[]
   code: string
   tag: string
+  lang?: string
 }
 
 export interface Me {

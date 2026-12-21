@@ -19,6 +19,7 @@ const (
 	MaxCodeLines  = 8
 	MaxCodeRunes  = 70
 	MaxTagRunes   = 24
+	MaxLangRunes  = 20
 )
 
 type Card struct {
@@ -26,6 +27,8 @@ type Card struct {
 	Points []string `json:"points"`
 	Code   string   `json:"code"`
 	Tag    string   `json:"tag"`
+	// Lang names the code's language for highlighting; empty means guess.
+	Lang string `json:"lang,omitempty"`
 }
 
 var ErrInvalid = errors.New("invalid card")
@@ -64,6 +67,9 @@ func (c Card) Validate() error {
 	if n := utf8.RuneCountInString(strings.TrimSpace(c.Tag)); n == 0 || n > MaxTagRunes {
 		return invalid("標籤要 1～%d 字，現在 %d 字", MaxTagRunes, n)
 	}
+	if n := utf8.RuneCountInString(c.Lang); n > MaxLangRunes {
+		return invalid("語言名稱最多 %d 字元", MaxLangRunes)
+	}
 	return nil
 }
 
@@ -72,12 +78,14 @@ var tmplSrc string
 
 var tmpl = template.Must(template.New("card").Parse(tmplSrc))
 
-// HTML fills the template. Every field is escaped by html/template.
+// HTML fills the template. Every field is escaped by html/template, and the code by
+// Highlight.
 func HTML(c Card) ([]byte, error) {
 	var b bytes.Buffer
 	err := tmpl.Execute(&b, struct {
 		Card
 		TitleLines []string
-	}{c, strings.Split(c.Title, "\n")})
+		CodeHTML   template.HTML
+	}{c, strings.Split(c.Title, "\n"), Highlight(c.Code, c.Lang)})
 	return b.Bytes(), err
 }

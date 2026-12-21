@@ -32,7 +32,8 @@ var cardSchema = func() map[string]any {
 			"description": "2～3 條重點，每條最多 25 字，短句、不要句號"},
 		"code": map[string]any{"type": "string",
 			"description": "一小段最能代表主題的程式碼，最多 8 行、每行 70 字元；沒有適合的就給空字串"},
-		"tag": map[string]any{"type": "string", "description": "技術領域標籤，最多 24 字，例如 Backend · Go、Frontend · React"},
+		"tag":  map[string]any{"type": "string", "description": "技術領域標籤，最多 24 字，例如 Backend · Go、Frontend · React"},
+		"lang": map[string]any{"type": "string", "description": "code 的程式語言，用來上色，例如 go、typescript、tsx、sql、bash；沒有程式碼就給空字串"},
 	})
 	c["description"] = "配圖卡片的內容，會排進 1200×1200 的圖片"
 	return c
